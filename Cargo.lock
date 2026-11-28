@@ -687,7 +687,7 @@ dependencies = [
 [[package]]
 name = "ps-hitreg"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-sim-core",
@@ -698,7 +698,7 @@ dependencies = [
 [[package]]
 name = "ps-movement"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-physics",
@@ -709,7 +709,7 @@ dependencies = [
 [[package]]
 name = "ps-physics"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-sim-core",
@@ -728,7 +728,7 @@ dependencies = [
 [[package]]
 name = "ps-rules"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "ps-sim-core",
  "serde",
@@ -764,7 +764,7 @@ dependencies = [
 [[package]]
 name = "ps-sim"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-hitreg",
@@ -781,7 +781,7 @@ dependencies = [
 [[package]]
 name = "ps-sim-core"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-types",
@@ -794,7 +794,7 @@ dependencies = [
 [[package]]
 name = "ps-sim-net"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "postcard",
@@ -843,7 +843,7 @@ dependencies = [
 [[package]]
 name = "ps-weapons"
 version = "0.1.0"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.1.0#45db28e9af5ea2f0937ec3ff0a637f69f406f10c"
+source = "git+https://github.com/SforSkill/Project-s-simulation?rev=809ecac#809ecac839c7b79167135a6be7c86f311a6e0eb8"
 dependencies = [
  "glam",
  "ps-sim-core",

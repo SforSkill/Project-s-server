@@ -9,7 +9,7 @@ Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://k
 - Commandes `difficulty <0..1|préréglage>` (appliquée aux bots en jeu), `bot <clé> <0..1>` et `botinfo` (diagnostic réservé à l'hôte et à l'admin).
 
 ### Dépendances
-- Nécessite une version de Project-s-simulation postérieure à v0.1.0 (`BotTuning`, `Sim::set_bot_tuning`, `Sim::bot_debug`).
+- Project-s-simulation épinglée sur le commit `809ecac` (bots : `BotTuning`, `Sim::set_bot_tuning`, `Sim::bot_debug`) en attendant sa prochaine version publiée ; revenir à un tag dès sa sortie.
 
 ## [0.2.0-alpha.1] - 2026-11-27
 
