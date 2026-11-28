@@ -5,6 +5,7 @@ use crate::config::ServerConfig;
 use crate::stats::ServerStats;
 use glam::Vec3;
 use ps_rules::Mode;
+use ps_sim::bots::BotTuning;
 use ps_sim::{BombState, Controller, GameData, GameEvent, Level, ShotReport, Sim, SimConfig};
 use ps_sim_core::cmd::UserCmd;
 use ps_sim_core::{MAX_PLAYERS, PlayerId, Team};
@@ -91,6 +92,7 @@ fn build_sim(data: &Arc<GameData>, cfg: &ServerConfig, seed: u64) -> Result<Sim,
         tick_rate: cfg.tick_rate,
         lag_comp: cfg.lag_compensation,
         bot_difficulty: cfg.bot_difficulty,
+        bots: cfg.bot,
         ..SimConfig::default()
     };
     Sim::new(data.clone(), level, rules, sim_cfg, seed)
@@ -609,14 +611,75 @@ impl Server {
                 self.last_players_sent = 0.0;
                 "bots retirés".into()
             }
-            "difficulty" => match arg.and_then(|a| a.parse::<f32>().ok()) {
-                Some(d) if (0.0..=1.0).contains(&d) => {
-                    self.cfg.bot_difficulty = d;
-                    self.sim.cfg.bot_difficulty = d;
-                    format!("difficulté des bots : {d}")
+            "difficulty" => {
+                let tuning = match arg {
+                    Some(a) => match a.parse::<f32>() {
+                        Ok(d) if (0.0..=1.0).contains(&d) => {
+                            self.cfg.bot_difficulty = d;
+                            self.sim.cfg.bot_difficulty = d;
+                            Some(BotTuning::from_difficulty(d))
+                        }
+                        Ok(_) => None,
+                        Err(_) => BotTuning::preset(a),
+                    },
+                    None => None,
+                };
+                match tuning {
+                    Some(t) => {
+                        self.cfg.bot = Some(t);
+                        self.sim.set_bot_tuning(t);
+                        format!(
+                            "bots : visée {:.2}, tactique {:.2}",
+                            t.mechanical_skill, t.tactical_intelligence
+                        )
+                    }
+                    None => "usage : difficulty <0..1 | easy | normal | hard | expert | smart | aimer>".into(),
                 }
-                _ => "usage : difficulty <0..1>".into(),
-            },
+            }
+            "bot" => {
+                // `bot <clé> <0..1>`: one parameter of the [bot] table.
+                let mut t = self.sim.bot_tuning();
+                let value = it.next().and_then(|v| v.parse::<f32>().ok());
+                let field = match arg {
+                    Some("mechanical_skill") => &mut t.mechanical_skill,
+                    Some("tactical_intelligence") => &mut t.tactical_intelligence,
+                    Some("teamwork") => &mut t.teamwork,
+                    Some("aggressiveness") => &mut t.aggressiveness,
+                    Some("reaction_variability") => &mut t.reaction_variability,
+                    Some("human_error") => &mut t.human_error,
+                    Some("personality_spread") => &mut t.personality_spread,
+                    _ => return format!("réglages des bots : {t:?}"),
+                };
+                let Some(v) = value.filter(|v| (0.0..=1.0).contains(v)) else {
+                    return "usage : bot <clé> <0..1>".into();
+                };
+                *field = v;
+                self.cfg.bot = Some(t);
+                self.sim.set_bot_tuning(t);
+                format!("réglages des bots : {t:?}")
+            }
+            "botinfo" => {
+                // Diagnostic for the host/admin only (never sent to players).
+                let mut ids: Vec<_> = self.sim.bots.keys().copied().collect();
+                ids.sort_unstable_by_key(|p| p.0);
+                let lines: Vec<String> = ids
+                    .into_iter()
+                    .filter_map(|id| self.sim.bot_debug(id))
+                    .map(|d| {
+                        format!(
+                            "#{} {} {} [{}] cible {:?} réaction {:?} ms",
+                            d.id,
+                            d.role,
+                            d.intent,
+                            d.reasons.join(", "),
+                            d.target,
+                            d.reaction_ms.map(|r| r.round())
+                        )
+                    })
+                    .collect();
+                if lines.is_empty() { "aucun bot".into() } else { lines.join("
+") }
+            }
             "start" => {
                 let _ = self.input(SimInput::ForceStart);
                 "partie lancée".into()

@@ -90,7 +90,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -d "bots 4" localhost:27016/command
 ```
 
 Commandes acceptées par `/command`, une ligne de 200 caractères au plus :
-- bots : `bots N [attack|defense]`, `kickbots`, `difficulty X` ;
+- bots : `bots N [attack|defense]`, `kickbots`, `difficulty X|easy|normal|hard|expert|smart|aimer`, `bot CLÉ VALEUR` (une clé de la table `[bot]`), `botinfo` (intention et raisons de chaque bot, diagnostic) ;
 - match : `start`, `restart`, `map NOM [profil]`, `mode PROFIL` ;
 - joueurs : `say TEXTE`, `kick NOM|slot` ;
 - `status`.

@@ -11,8 +11,19 @@ tick_rate = 128
 snapshot_divider = 1            # 1 = a snapshot every tick
 max_clients = 16
 bots = 0
-bot_difficulty = 0.5            # 0 to 1
+bot_difficulty = 0.5            # 0 to 1, legacy: ignored when [bot] is set
 fill_with_bots = false          # complete both teams with bots
 motd = "Bienvenue sur Projet S (alpha)"
 # replay_dir = "/var/lib/projet-s/replays"
 # seed = 7                      # reproducible runs (tests only)
+
+# Bot behaviour (all values 0 to 1). Without this table, bot_difficulty applies.
+# Presets on the command line: --bot-preset easy|normal|hard|expert|smart|aimer
+# [bot]
+# mechanical_skill = 0.35       # reaction, aim speed and precision, recoil, counter-strafe
+# tactical_intelligence = 0.80  # positions, duels, risk, information, objective, economy
+# teamwork = 0.75               # trades, support, callouts
+# aggressiveness = 0.50
+# reaction_variability = 0.20
+# human_error = 0.25
+# personality_spread = 0.10     # difference between bots

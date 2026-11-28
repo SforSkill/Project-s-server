@@ -2,6 +2,15 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [Non publié]
+
+### Ajouté
+- Table `[bot]` de `server.toml` (visée, intelligence tactique, jeu d'équipe, agressivité, variabilité de réaction, erreur humaine) et `--bot-preset easy|normal|hard|expert|smart|aimer`.
+- Commandes `difficulty <0..1|préréglage>` (appliquée aux bots en jeu), `bot <clé> <0..1>` et `botinfo` (diagnostic réservé à l'hôte et à l'admin).
+
+### Dépendances
+- Nécessite une version de Project-s-simulation postérieure à v0.1.0 (`BotTuning`, `Sim::set_bot_tuning`, `Sim::bot_debug`).
+
 ## [0.2.0-alpha.1] - 2026-11-27
 
 Premier tag de ce dépôt, extrait de `SforSkill/Projet-S` 0.1.0-alpha.1 (historique conservé). Comportement de jeu et format réseau inchangés.

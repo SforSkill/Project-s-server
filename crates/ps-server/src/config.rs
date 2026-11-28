@@ -1,6 +1,7 @@
 //! Server configuration (`server.toml` + command-line overrides).
 
 use ps_hitreg::LagCompPolicy;
+use ps_sim::bots::BotTuning;
 use ps_visibility::VisibilityConfig;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -22,7 +23,11 @@ pub struct ServerConfig {
     pub max_clients: usize,
     /// Bots added at start (filled up to the team size in competitive).
     pub bots: u32,
+    /// Legacy single difficulty, used only without a `[bot]` table.
     pub bot_difficulty: f32,
+    /// `[bot]`: mechanical skill, game sense, teamwork… (named `bot` because
+    /// `bots` is already the bot count).
+    pub bot: Option<BotTuning>,
     pub fill_with_bots: bool,
     /// Data directory (configs/ and maps/); empty = auto-detect.
     pub data_dir: Option<PathBuf>,
@@ -49,6 +54,7 @@ impl Default for ServerConfig {
             max_clients: 16,
             bots: 0,
             bot_difficulty: 0.5,
+            bot: None,
             fill_with_bots: false,
             data_dir: None,
             replay_dir: None,
@@ -76,6 +82,9 @@ impl ServerConfig {
         }
         if !(0.0..=1.0).contains(&self.bot_difficulty) {
             return Err("bot_difficulty doit être entre 0 et 1".into());
+        }
+        if let Some(b) = &self.bot {
+            b.validate()?;
         }
         Ok(())
     }
@@ -113,6 +122,12 @@ impl ServerConfig {
                     .parse()
                     .map_err(|_| "--bot-difficulty: nombre attendu")?
             }
+            "bot-preset" => {
+                self.bot = Some(
+                    BotTuning::preset(value)
+                        .ok_or("--bot-preset : easy, normal, hard, expert, smart ou aimer")?,
+                )
+            }
             "fill-bots" => self.fill_with_bots = value == "true" || value == "1",
             "data" => self.data_dir = Some(value.into()),
             "replays" => {
@@ -128,5 +143,39 @@ impl ServerConfig {
             _ => return Err(format!("option inconnue --{key}")),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_table_is_read_and_validated() {
+        let cfg = ServerConfig::from_toml("bots = 4\n[bot]\nmechanical_skill = 0.2\n").unwrap();
+        assert_eq!(cfg.bots, 4);
+        let b = cfg.bot.unwrap();
+        assert_eq!(b.mechanical_skill, 0.2);
+        assert_eq!(
+            b.tactical_intelligence,
+            BotTuning::default().tactical_intelligence
+        );
+        cfg.validate().unwrap();
+        let bad = ServerConfig::from_toml("[bot]\nhuman_error = 1.5\n").unwrap();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn bot_preset_argument() {
+        let mut cfg = ServerConfig::default();
+        cfg.apply_arg("bot-preset", "smart").unwrap();
+        assert_eq!(cfg.bot, BotTuning::preset("smart"));
+        assert!(cfg.apply_arg("bot-preset", "godlike").is_err());
+    }
+
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../../../deploy/server.example.toml");
+        ServerConfig::from_toml(text).unwrap().validate().unwrap();
     }
 }
