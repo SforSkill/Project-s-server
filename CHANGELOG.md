@@ -2,6 +2,13 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.0-alpha.2](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.1...v0.2.0-alpha.2) (2026-11-28)
+
+
+### Features
+
+* **bots:** table [bot], préréglages et commandes de réglage ([467b8da](https://github.com/SforSkill/Project-s-server/commit/467b8da4f6edb4b0b270130276bc4089dfd939c6))
+
 ## [Non publié]
 
 ### Ajouté
