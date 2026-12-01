@@ -2,6 +2,13 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.0-alpha.3](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.2...v0.2.0-alpha.3) (2026-12-01)
+
+
+### Features
+
+* **server:** inspection d'arme diffusée aux autres joueurs ([#4](https://github.com/SforSkill/Project-s-server/issues/4)) ([c6fa07b](https://github.com/SforSkill/Project-s-server/commit/c6fa07bdc8d80dbc0f172283728258f3ea869b70))
+
 ## [0.2.0-alpha.2](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.1...v0.2.0-alpha.2) (2026-11-28)
 
 
