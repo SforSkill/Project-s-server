@@ -11,12 +11,13 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
-    uses: SforSkill/Project-s-docs/.github/workflows/rust.yml@v0.1.0
+    uses: SforSkill/Project-s-docs/.github/workflows/rust.yml@ad2e816d8448a4bec8372f517a6e5135b92a7d9a # v0.2.0, remplacé par le tag une fois posé
     with:
-      tools-ref: v0.1.0
+      tools-ref: ad2e816d8448a4bec8372f517a6e5135b92a7d9a
       content: true
-      extra: "cargo run --release --locked -p ps-server -- --data \"$PS_CONTENT_DIR\" --config deploy/server.example.toml --check"
+      # Vrai profil release (binaire livré), job parallèle aux tests.
+      release-check: "cargo run --release --locked -p ps-server -- --data \"$PS_CONTENT_DIR\" --config deploy/server.example.toml --check"

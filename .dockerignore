@@ -1,9 +1,14 @@
-target/
-dist/
-replays/
-.git/
-Project-s-content/
+# Build context = what the image build reads (allow-list): a change elsewhere
+# (docs, CI, tools) leaves every Docker layer cached.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.content-version
+!crates/
+!deploy/server.example.toml
+crates/**/target/
 **/*.psrp
-.env
-*.pem
-*.key
+**/.env
+**/*.pem
+**/*.key
