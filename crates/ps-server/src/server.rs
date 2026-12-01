@@ -7,7 +7,7 @@ use glam::Vec3;
 use ps_rules::Mode;
 use ps_sim::bots::BotTuning;
 use ps_sim::{BombState, Controller, GameData, GameEvent, Level, ShotReport, Sim, SimConfig};
-use ps_sim_core::cmd::UserCmd;
+use ps_sim_core::cmd::{Buttons, UserCmd};
 use ps_sim_core::{MAX_PLAYERS, PlayerId, Team};
 use ps_sim_net::proto::{
     self, BombNet, ClientMsg, DropQ, EntityQ, GrenadeQ, PlayerInfo, SelfState, ServerMsg, ShotNet,
@@ -71,7 +71,12 @@ pub struct Server {
     pub log: Vec<String>,
     /// Datagrams produced outside `receive`/`tick` (admin kicks).
     pending: Datagrams,
+    /// Weapon inspection (cosmetic): end tick and weapon, per player slot.
+    inspect: Vec<Option<(u32, u8)>>,
 }
+
+/// Length of a weapon inspection (matches the client animation).
+const INSPECT_SECS: f32 = 2.2;
 
 fn build_sim(data: &Arc<GameData>, cfg: &ServerConfig, seed: u64) -> Result<Sim, String> {
     let def = data
@@ -123,6 +128,7 @@ impl Server {
             ended_at: None,
             log: Vec::new(),
             pending: Vec::new(),
+            inspect: vec![None; MAX_PLAYERS],
         };
         s.start_recording();
         for _ in 0..s.cfg.bots {
@@ -903,6 +909,7 @@ impl Server {
         }
         let t0 = std::time::Instant::now();
         self.sim.step(&mut cmds);
+        self.update_inspect(tick, &cmds);
         let (events, shots) = self.sim.drain();
         self.stats.record_tick(t0.elapsed().as_secs_f64());
 
@@ -1178,6 +1185,35 @@ impl Server {
         }
     }
 
+    /// Starts / cancels the weapon inspection from the commands of this tick.
+    fn update_inspect(&mut self, tick: u32, cmds: &[Option<UserCmd>]) {
+        let len = (INSPECT_SECS * self.sim.rate.hz() as f32).round() as u32;
+        for (i, slot) in self.inspect.iter_mut().enumerate() {
+            let p = self.sim.player(PlayerId(i as u8));
+            let weapon = p.and_then(|p| p.active_weapon()).map(|w| w.0);
+            let busy = p.is_none_or(|p| !p.alive || p.hand.reload_until.is_some());
+            let cmd = cmds.get(i).and_then(|c| c.as_ref());
+            let held = |b: u32| {
+                cmd.is_some_and(|c| {
+                    c.buttons_start.has(b) || c.events.iter().any(|e| e.buttons.has(b))
+                })
+            };
+            let cancel = busy
+                || weapon.is_none()
+                || held(Buttons::ATTACK)
+                || held(Buttons::RELOAD)
+                || cmd.is_some_and(|c| c.weapon_select != 0);
+            if let Some((end, w)) = *slot
+                && (cancel || tick >= end || weapon != Some(w))
+            {
+                *slot = None;
+            }
+            if slot.is_none() && !cancel && held(Buttons::INSPECT) {
+                *slot = weapon.map(|w| (tick + len, w));
+            }
+        }
+    }
+
     fn entity(&self, p: &ps_sim::Player) -> EntityQ {
         let mut f = 0u16;
         let set = |f: &mut u16, c: bool, b: u16| {
@@ -1198,6 +1234,8 @@ impl Server {
         set(&mut f, p.is_dummy(), eflags::DUMMY);
         let w = p.active_weapon();
         set(&mut f, w.is_none(), eflags::NO_WEAPON);
+        let inspecting = self.inspect.get(p.id.0 as usize).copied().flatten();
+        set(&mut f, inspecting.is_some(), eflags::INSPECTING);
         EntityQ {
             id: p.id.0,
             flags: f,
