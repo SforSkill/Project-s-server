@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ps-server", "crates/ps-visibility"]
 
 [workspace.package]
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
