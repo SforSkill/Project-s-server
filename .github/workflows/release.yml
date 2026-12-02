@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --verify-tag --title "Project S server — $TAG" --notes "Voir CHANGELOG.md"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "Project S server — $TAG" --notes "Voir CHANGELOG.md"
           gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
 
   image:
