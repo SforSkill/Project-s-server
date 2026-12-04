@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "ps-server"
-version = "0.2.0-alpha.3"
+version = "0.2.0"
 dependencies = [
  "axum",
  "ctrlc",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "ps-visibility"
-version = "0.2.0-alpha.3"
+version = "0.2.0"
 dependencies = [
  "glam",
  "ps-physics",

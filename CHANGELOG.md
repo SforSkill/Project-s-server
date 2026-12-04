@@ -2,6 +2,15 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.0](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.3...v0.2.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** pin-project-lite retiré de crates.io (yanked) ([533a9c8](https://github.com/SforSkill/Project-s-server/commit/533a9c8c647f6b59d9b2cc67e695eb6d4d1f4208))
+* **deps:** simulation v0.3.1 (calcul déterministe entre plateformes) ([6000258](https://github.com/SforSkill/Project-s-server/commit/6000258cbb3ae72da3282e394640b2833f2f3cb4))
+* **deps:** simulation v0.3.1 (calcul déterministe entre plateformes) ([d518a8b](https://github.com/SforSkill/Project-s-server/commit/d518a8bc4cb02fde576175a96164a42068b9afee))
+
 ## [0.2.0-alpha.3](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.2...v0.2.0-alpha.3) (2026-12-01)
 
 
