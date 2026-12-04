@@ -376,7 +376,12 @@ impl Server {
     }
 
     fn handle_msg(&mut self, conn: u32, m: ClientMsg, now: f64, out: &mut Datagrams) {
-        let joined = self.clients.get(&conn).is_some_and(|c| c.joined);
+        // A client removed earlier in the same batch (refused `Join`, kick):
+        // its remaining messages are dropped. Every branch below may assume
+        // `self.clients[&conn]` exists.
+        let Some(joined) = self.clients.get(&conn).map(|c| c.joined) else {
+            return;
+        };
         match m {
             ClientMsg::Join {
                 name,
@@ -1579,4 +1584,69 @@ fn chunk_events(events: Vec<GameEvent>) -> Vec<Vec<GameEvent>> {
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> Server {
+        let dir = ps_sim_core::config::find_data_dir();
+        let data = Arc::new(GameData::load(&dir).unwrap_or_else(|e| {
+            panic!(
+                "game data ({}): {e}; Project-s-content voisin attendu",
+                dir.display()
+            )
+        }));
+        let cfg = ServerConfig::from_toml(
+            "map = \"ps_citadel\"
+profile = \"competitive\"
+bots = 0
+fill_with_bots = false
+seed = 3
+",
+        )
+        .unwrap();
+        Server::new(cfg, data).unwrap()
+    }
+
+    fn join(s: &Server, conn: u32, protocol: u32) -> ServerEvent {
+        ServerEvent::Message {
+            conn_id: conn,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Join {
+                name: "x".into(),
+                protocol,
+                data_fingerprint: s.data.fingerprint(),
+                version: "test".into(),
+                reconnect: None,
+            }),
+        }
+    }
+
+    /// A refused `Join` removes the client; later messages of the same
+    /// batch (here a valid `Join`) must be ignored, not crash the server.
+    #[test]
+    fn messages_after_a_refused_join_are_ignored() {
+        let mut s = server();
+        let addr: SocketAddr = "203.0.113.7:4000".parse().unwrap();
+        let events = vec![
+            ServerEvent::Connected { addr, conn_id: 9 },
+            join(&s, 9, proto::GAME_PROTOCOL + 1),
+            join(&s, 9, proto::GAME_PROTOCOL),
+            ServerEvent::Message {
+                conn_id: 9,
+                channel: Channel::Reliable,
+                data: proto::encode(&ClientMsg::Host("restart".into())),
+            },
+        ];
+        let mut out = Vec::new();
+        s.handle_events(events, 0.0, &mut out);
+        assert!(!s.clients.contains_key(&9));
+        assert!(
+            s.sim
+                .iter_players()
+                .all(|p| p.controller == Controller::Bot)
+        );
+    }
 }
