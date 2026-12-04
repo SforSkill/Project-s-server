@@ -692,12 +692,34 @@ dependencies = [
 
 [[package]]
 name = "ps-hitreg"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-sim-core 0.3.0",
+ "ps-weapons 0.3.0",
+ "serde",
+]
+
+[[package]]
+name = "ps-hitreg"
 version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-sim-core",
- "ps-weapons",
+ "ps-sim-core 0.3.1",
+ "ps-weapons 0.3.1",
+ "serde",
+]
+
+[[package]]
+name = "ps-movement"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-physics 0.3.0",
+ "ps-sim-core 0.3.0",
  "serde",
 ]
 
@@ -707,9 +729,20 @@ version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-physics",
- "ps-sim-core",
+ "ps-physics 0.3.1",
+ "ps-sim-core 0.3.1",
  "serde",
+]
+
+[[package]]
+name = "ps-physics"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-sim-core 0.3.0",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]
@@ -718,17 +751,27 @@ version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-sim-core",
+ "ps-sim-core 0.3.1",
  "serde",
  "thiserror",
 ]
 
 [[package]]
 name = "ps-replay"
-version = "0.1.1"
-source = "git+https://github.com/SforSkill/Project-s-protocol?tag=v0.1.1#a0d708bb79a6f7a272ceb2b0cb7aec61e53a3c8e"
+version = "0.1.0"
+source = "git+https://github.com/SforSkill/Project-s-protocol?tag=v0.1.0#4d4683d0145f590eacc1af30ed83781ed94455ef"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "ps-rules"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "ps-sim-core 0.3.0",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -736,7 +779,7 @@ name = "ps-rules"
 version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
- "ps-sim-core",
+ "ps-sim-core 0.3.1",
  "serde",
  "toml",
 ]
@@ -750,15 +793,15 @@ dependencies = [
  "getrandom",
  "glam",
  "prometheus-client",
- "ps-hitreg",
- "ps-physics",
- "ps-rules",
- "ps-sim",
- "ps-sim-core",
+ "ps-hitreg 0.3.1",
+ "ps-physics 0.3.1",
+ "ps-rules 0.3.1",
+ "ps-sim 0.3.1",
+ "ps-sim-core 0.3.1",
  "ps-sim-net",
  "ps-transport",
  "ps-visibility",
- "ps-weapons",
+ "ps-weapons 0.3.1",
  "serde",
  "serde_json",
  "tokio",
@@ -769,18 +812,48 @@ dependencies = [
 
 [[package]]
 name = "ps-sim"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-hitreg 0.3.0",
+ "ps-movement 0.3.0",
+ "ps-physics 0.3.0",
+ "ps-rules 0.3.0",
+ "ps-sim-core 0.3.0",
+ "ps-weapons 0.3.0",
+ "ron",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "ps-sim"
 version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-hitreg",
- "ps-movement",
- "ps-physics",
- "ps-rules",
- "ps-sim-core",
- "ps-weapons",
+ "ps-hitreg 0.3.1",
+ "ps-movement 0.3.1",
+ "ps-physics 0.3.1",
+ "ps-rules 0.3.1",
+ "ps-sim-core 0.3.1",
+ "ps-weapons 0.3.1",
  "ron",
  "serde",
+ "toml",
+]
+
+[[package]]
+name = "ps-sim-core"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-types 0.1.0",
+ "ron",
+ "serde",
+ "thiserror",
  "toml",
 ]
 
@@ -790,7 +863,7 @@ version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-types",
+ "ps-types 0.1.1",
  "ron",
  "serde",
  "thiserror",
@@ -799,18 +872,18 @@ dependencies = [
 
 [[package]]
 name = "ps-sim-net"
-version = "0.3.1"
-source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
 dependencies = [
  "glam",
  "postcard",
- "ps-movement",
+ "ps-movement 0.3.0",
  "ps-replay",
- "ps-rules",
- "ps-sim",
- "ps-sim-core",
+ "ps-rules 0.3.0",
+ "ps-sim 0.3.0",
+ "ps-sim-core 0.3.0",
  "ps-transport",
- "ps-weapons",
+ "ps-weapons 0.3.0",
  "serde",
 ]
 
@@ -829,6 +902,15 @@ dependencies = [
 
 [[package]]
 name = "ps-types"
+version = "0.1.0"
+source = "git+https://github.com/SforSkill/Project-s-protocol?tag=v0.1.0#4d4683d0145f590eacc1af30ed83781ed94455ef"
+dependencies = [
+ "glam",
+ "serde",
+]
+
+[[package]]
+name = "ps-types"
 version = "0.1.1"
 source = "git+https://github.com/SforSkill/Project-s-protocol?tag=v0.1.1#a0d708bb79a6f7a272ceb2b0cb7aec61e53a3c8e"
 dependencies = [
@@ -842,9 +924,20 @@ name = "ps-visibility"
 version = "0.2.0"
 dependencies = [
  "glam",
- "ps-physics",
- "ps-sim-core",
+ "ps-physics 0.3.1",
+ "ps-sim-core 0.3.1",
  "serde",
+]
+
+[[package]]
+name = "ps-weapons"
+version = "0.3.0"
+source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.0#fe56c28ca16675ec42fef6ffab99bd6409fdb1c7"
+dependencies = [
+ "glam",
+ "ps-sim-core 0.3.0",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -853,7 +946,7 @@ version = "0.3.1"
 source = "git+https://github.com/SforSkill/Project-s-simulation?tag=v0.3.1#26bb899374d332cce081e06462df32bafbc30644"
 dependencies = [
  "glam",
- "ps-sim-core",
+ "ps-sim-core 0.3.1",
  "serde",
  "toml",
 ]
