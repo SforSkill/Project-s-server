@@ -2,6 +2,14 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.1](https://github.com/SforSkill/Project-s-server/compare/v0.2.0...v0.2.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **server:** ignorer les messages d'une connexion retirée dans le même lot ([289dbac](https://github.com/SforSkill/Project-s-server/commit/289dbac90d1f9bd7c508474ac31440b9ee944146))
+* **server:** ignorer les messages d'une connexion retirée dans le même lot ([962d090](https://github.com/SforSkill/Project-s-server/commit/962d0906f591ae3798bbcc1f25efbd43d77d0177))
+
 ## [0.2.0](https://github.com/SforSkill/Project-s-server/compare/v0.2.0-alpha.3...v0.2.0) (2026-12-04)
 
 
