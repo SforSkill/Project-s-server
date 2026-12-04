@@ -380,7 +380,12 @@ impl Server {
     }
 
     fn handle_msg(&mut self, conn: u32, m: ClientMsg, now: f64, out: &mut Datagrams) {
-        let joined = self.clients.get(&conn).is_some_and(|c| c.joined);
+        // A client removed earlier in the same batch (refused `Join`, kick):
+        // its remaining messages are dropped. Every branch below may assume
+        // `self.clients[&conn]` exists.
+        let Some(joined) = self.clients.get(&conn).map(|c| c.joined) else {
+            return;
+        };
         match m {
             ClientMsg::Join {
                 name,
@@ -1688,6 +1693,46 @@ mod tests {
         (0..nodes.len())
             .map(|i| nodes[(i + nodes.len() / 2) % nodes.len()] + Vec3::Y * 2.0)
             .collect()
+    }
+
+    fn join_msg(s: &Server, conn: u32, protocol: u32) -> ServerEvent {
+        ServerEvent::Message {
+            conn_id: conn,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Join {
+                name: "x".into(),
+                protocol,
+                data_fingerprint: s.data.fingerprint(),
+                version: "test".into(),
+                reconnect: None,
+            }),
+        }
+    }
+
+    /// A refused `Join` removes the client; later messages of the same
+    /// batch (here a valid `Join`) must be ignored, not crash the server.
+    #[test]
+    fn messages_after_a_refused_join_are_ignored() {
+        let mut s = server("competitive", None);
+        let addr: SocketAddr = "203.0.113.7:4000".parse().unwrap();
+        let events = vec![
+            ServerEvent::Connected { addr, conn_id: 9 },
+            join_msg(&s, 9, proto::GAME_PROTOCOL + 1),
+            join_msg(&s, 9, proto::GAME_PROTOCOL),
+            ServerEvent::Message {
+                conn_id: 9,
+                channel: Channel::Reliable,
+                data: proto::encode(&ClientMsg::Training("getpos".into())),
+            },
+        ];
+        let mut out = Vec::new();
+        s.handle_events(events, 0.0, &mut out);
+        assert!(!s.clients.contains_key(&9));
+        assert!(
+            s.sim
+                .iter_players()
+                .all(|p| p.controller == Controller::Bot)
+        );
     }
 
     #[test]
