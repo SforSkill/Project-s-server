@@ -8,6 +8,7 @@ pub mod config;
 pub mod run;
 pub mod server;
 pub mod stats;
+pub mod training;
 
 pub use config::ServerConfig;
 pub use run::{ServerHandle, spawn_local, start};

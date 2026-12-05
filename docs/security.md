@@ -5,6 +5,7 @@
 | Bien | Menace | Mesure en place (0.1.0-alpha) |
 |---|---|---|
 | Équité du match | client modifié (speedhack, téléportation, tir impossible) | serveur autoritaire : le client n'envoie que des entrées. Une commande par tick, consommée au tick exact : en envoyer plus ne fait pas aller plus vite. Commandes trop en avance (plus de 64 ticks) ou avec trop d'événements : ignorées. Dispersion, recul et dégâts calculés sur le serveur |
+| Commandes d'entraînement | téléportation en match, déplacement d'un autre joueur, inondation | acceptées seulement en mode `training`, pour le joueur de la connexion (aucun slot dans le message). Ligne bornée à 256 octets, 8 commandes d'avance puis 4 par seconde, refus tronqués. Règles de placement vérifiées par la simulation ([`training-commands.md`](training-commands.md)) |
 | Information cachée | wallhack, ESP | visibilité prédictive (PIM) : les ennemis invisibles ne sont pas envoyés, fumées comprises. Les volumes de fumée sont calculés par le serveur ; la ligne de vue est symétrique, donc pas de fumée « à sens unique » |
 | Compensation de latence | client qui ment sur `view_time` pour tirer dans le passé | rembobinage borné à 200 ms, avec une tolérance de 50 ms autour de la valeur attendue (RTT + interp + tampon) ; au-delà, la valeur est ramenée dans la fenêtre |
 | Trafic de jeu | lecture, falsification, rejeu, usurpation de session | X25519 éphémère + HKDF-SHA256 + ChaCha20-Poly1305, séquences 64 bits et fenêtre anti-rejeu |

@@ -3,6 +3,7 @@
 
 use crate::config::ServerConfig;
 use crate::stats::ServerStats;
+use crate::training::{self, Action};
 use glam::Vec3;
 use ps_rules::Mode;
 use ps_sim::bots::BotTuning;
@@ -48,6 +49,8 @@ struct Client {
     seen: HashMap<u8, f64>,
     token: u64,
     late_cmds: u64,
+    /// Rate limit of the training commands.
+    training: training::Budget,
 }
 
 /// Slot kept for a disconnected player.
@@ -305,6 +308,7 @@ impl Server {
                             seen: HashMap::new(),
                             token: 0,
                             late_cmds: 0,
+                            training: training::Budget::default(),
                         },
                     );
                 }
@@ -593,9 +597,55 @@ impl Server {
                 let r = self.command(&cmd);
                 self.send(conn, Channel::Reliable, &ServerMsg::Notice(r));
             }
+            ClientMsg::Training(line) => self.training(conn, &line, now),
             ClientMsg::Leave => {
                 self.endpoint.kick(conn, "leave", now, out);
                 self.drop_client(conn, "leave", now);
+            }
+        }
+    }
+
+    /// A training command from a connection: always for its own player.
+    /// Commands past the rate limit are dropped without an answer (no reply
+    /// to amplify a flood). Commands sent by the client before it received
+    /// the `Placement` still carry the old aim; they apply for one round trip,
+    /// then the client's commands carry the new absolute angles.
+    fn training(&mut self, conn: u32, line: &str, now: f64) {
+        let c = self.clients.get_mut(&conn).expect("client");
+        let Some(id) = c.player else {
+            return;
+        };
+        if !c.training.take(now) {
+            return;
+        }
+        let msg = match self.training_line(id, line) {
+            Ok(m) => m,
+            Err(e) => ServerMsg::Notice(training::notice(&e)),
+        };
+        self.send(conn, Channel::Reliable, &msg);
+    }
+
+    /// Runs one training line for `id`. An accepted placement is applied and
+    /// recorded (only then: a refused input must never reach the replay);
+    /// the answer is the placement as the simulation normalized it.
+    pub fn training_line(&mut self, id: PlayerId, line: &str) -> Result<ServerMsg, String> {
+        if self.sim.mode() != Mode::Training {
+            return Err("commande réservée aux sessions d'entraînement".into());
+        }
+        let current = self
+            .sim
+            .training_placement(id)
+            .ok_or("commande impossible : joueur mort")?;
+        match training::plan(line, current)? {
+            Action::Report(block) => Ok(ServerMsg::Notice(block)),
+            Action::Place(to) => {
+                self.input(SimInput::Teleport { slot: id.0, to })?;
+                tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
+                let placed = self
+                    .sim
+                    .training_placement(id)
+                    .ok_or("commande impossible : joueur mort")?;
+                Ok(ServerMsg::Placement(placed))
             }
         }
     }
@@ -1589,28 +1639,63 @@ fn chunk_events(events: Vec<GameEvent>) -> Vec<Vec<GameEvent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ps_sim::training::Teleport;
+    use ps_sim_core::ViewAngles;
+    use ps_sim_net::record::{play, state_hash};
 
-    fn server() -> Server {
+    fn data() -> Arc<GameData> {
         let dir = ps_sim_core::config::find_data_dir();
-        let data = Arc::new(GameData::load(&dir).unwrap_or_else(|e| {
+        Arc::new(GameData::load(&dir).unwrap_or_else(|e| {
             panic!(
                 "game data ({}): {e}; Project-s-content voisin attendu",
                 dir.display()
             )
-        }));
-        let cfg = ServerConfig::from_toml(
-            "map = \"ps_citadel\"
-profile = \"competitive\"
-bots = 0
-fill_with_bots = false
-seed = 3
-",
-        )
-        .unwrap();
-        Server::new(cfg, data).unwrap()
+        }))
     }
 
-    fn join(s: &Server, conn: u32, protocol: u32) -> ServerEvent {
+    fn server(profile: &str, replay_dir: Option<std::path::PathBuf>) -> Server {
+        let mut cfg = ServerConfig::from_toml(&format!(
+            "map = \"ps_citadel\"\nprofile = \"{profile}\"\nbots = 0\nfill_with_bots = false\nseed = 3\n"
+        ))
+        .unwrap();
+        cfg.replay_dir = replay_dir;
+        Server::new(cfg, data()).unwrap()
+    }
+
+    fn run(s: &mut Server, ticks: u32) {
+        let mut out = Vec::new();
+        for _ in 0..ticks {
+            let now = s.sim.tick as f64 / 128.0;
+            s.tick(now, &mut out);
+        }
+    }
+
+    /// A human player, alive after a second of play.
+    fn human(s: &mut Server) -> PlayerId {
+        let id = s
+            .input(SimInput::Join {
+                slot: 0,
+                name: "Joueur".into(),
+                bot: false,
+                team: Some(Team::Attack),
+            })
+            .unwrap()
+            .expect("slot");
+        run(s, 128);
+        assert!(s.sim.training_placement(id).is_some() || s.sim.mode() != Mode::Training);
+        id
+    }
+
+    /// Navigation nodes slightly above the floor: walkable spots, some of
+    /// which the standing hull fits.
+    fn candidates(s: &Server) -> Vec<Vec3> {
+        let nodes = &s.sim.level.nav.nodes;
+        (0..nodes.len())
+            .map(|i| nodes[(i + nodes.len() / 2) % nodes.len()] + Vec3::Y * 2.0)
+            .collect()
+    }
+
+    fn join_msg(s: &Server, conn: u32, protocol: u32) -> ServerEvent {
         ServerEvent::Message {
             conn_id: conn,
             channel: Channel::Reliable,
@@ -1628,16 +1713,16 @@ seed = 3
     /// batch (here a valid `Join`) must be ignored, not crash the server.
     #[test]
     fn messages_after_a_refused_join_are_ignored() {
-        let mut s = server();
+        let mut s = server("competitive", None);
         let addr: SocketAddr = "203.0.113.7:4000".parse().unwrap();
         let events = vec![
             ServerEvent::Connected { addr, conn_id: 9 },
-            join(&s, 9, proto::GAME_PROTOCOL + 1),
-            join(&s, 9, proto::GAME_PROTOCOL),
+            join_msg(&s, 9, proto::GAME_PROTOCOL + 1),
+            join_msg(&s, 9, proto::GAME_PROTOCOL),
             ServerEvent::Message {
                 conn_id: 9,
                 channel: Channel::Reliable,
-                data: proto::encode(&ClientMsg::Host("restart".into())),
+                data: proto::encode(&ClientMsg::Training("getpos".into())),
             },
         ];
         let mut out = Vec::new();
@@ -1648,5 +1733,68 @@ seed = 3
                 .iter_players()
                 .all(|p| p.controller == Controller::Bot)
         );
+    }
+
+    #[test]
+    fn training_commands_are_refused_outside_training() {
+        let mut s = server("competitive", None);
+        let id = human(&mut s);
+        let e = s.training_line(id, "setpos 0 0 0").unwrap_err();
+        assert!(e.contains("entraînement"), "{e}");
+        assert!(s.training_line(id, "getpos").is_err());
+    }
+
+    #[test]
+    fn training_commands_move_the_own_player_and_replay_exactly() {
+        let dir = std::env::temp_dir().join(format!("ps-server-training-{}", std::process::id()));
+        let mut s = server("training", Some(dir.clone()));
+        let id = human(&mut s);
+
+        // getpos: the block of the current placement.
+        let here = s.sim.training_placement(id).unwrap();
+        let Ok(ServerMsg::Notice(block)) = s.training_line(id, "getpos") else {
+            panic!("getpos")
+        };
+        assert_eq!(Teleport::parse_block(here, &block), Ok(here));
+
+        // Accepted: applied, answered with the normalized placement. Spots
+        // where the hull does not fit are refused (and not recorded).
+        let (to, p) = candidates(&s)
+            .into_iter()
+            .find_map(|to| {
+                match s.training_line(id, &format!("setpos {} {} {}", to.x, to.y, to.z)) {
+                    Ok(ServerMsg::Placement(p)) => Some((to, p)),
+                    _ => None,
+                }
+            })
+            .expect("a free spot");
+        assert_eq!(p.feet, to);
+        assert_eq!(s.sim.training_placement(id), Some(p));
+        let Ok(ServerMsg::Placement(p)) = s.training_line(id, "setang 10 400") else {
+            panic!("setang")
+        };
+        assert_eq!(p.view, ViewAngles::new(10.0, 400.0).normalized());
+        run(&mut s, 4);
+
+        // Refused: nothing changes, nothing is recorded.
+        let before = s.sim.training_placement(id);
+        assert!(s.training_line(id, "setpos 1e9 0 0").is_err());
+        assert!(s.training_line(id, "setpos 1 2").is_err());
+        assert!(s.training_line(id, &"x".repeat(300)).is_err());
+        assert_eq!(s.sim.training_placement(id), before);
+        run(&mut s, 64);
+
+        let expected = state_hash(&s.sim);
+        let mut out = Vec::new();
+        s.shutdown(0.0, &mut out);
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "psrp"))
+            .expect("replay written");
+        let summary = play(data(), std::fs::File::open(&file).unwrap(), |_| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(summary.final_hash, expected);
     }
 }
