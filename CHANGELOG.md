@@ -2,6 +2,13 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.3.0](https://github.com/SforSkill/Project-s-server/compare/v0.2.1...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **training:** commandes setpos, setang, setstance et getpos ([#13](https://github.com/SforSkill/Project-s-server/issues/13)) ([db7a772](https://github.com/SforSkill/Project-s-server/commit/db7a772e630a1c64cbe94cdb8e954cc989089f31))
+
 ## [0.2.1](https://github.com/SforSkill/Project-s-server/compare/v0.2.0...v0.2.1) (2026-12-04)
 
 
