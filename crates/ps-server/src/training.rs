@@ -74,15 +74,32 @@ pub fn plan(line: &str, current: Teleport) -> Result<Action, String> {
     })
 }
 
-/// A refusal as sent back: control characters removed, at most
-/// [`NOTICE_MAX`] characters (the parser quotes the offending word).
+/// A refusal as sent back: control and invisible formatting characters
+/// (bidi overrides, zero-width marks) removed, at most [`NOTICE_MAX`]
+/// characters (the parser quotes the offending word).
 pub fn notice(text: &str) -> String {
-    let mut chars = text.chars().filter(|c| !c.is_control());
+    let mut chars = text.chars().filter(|&c| !c.is_control() && !invisible(c));
     let mut out: String = chars.by_ref().take(NOTICE_MAX).collect();
     if chars.next().is_some() {
         out.push('…');
     }
     out
+}
+
+/// Unicode format characters (category Cf) a client could use to make a
+/// quoted word render differently from what it is.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
 }
 
 #[cfg(test)]
@@ -139,6 +156,7 @@ mod tests {
     #[test]
     fn notices_are_bounded_and_printable() {
         assert_eq!(notice("a\u{7}b\nc"), "abc");
+        assert_eq!(notice("a\u{202E}b\u{200B}c\u{FEFF}"), "abc");
         let n = notice(&"x".repeat(1000));
         assert_eq!(n.chars().count(), NOTICE_MAX + 1);
         assert!(n.ends_with('…'));

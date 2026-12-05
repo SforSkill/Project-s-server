@@ -640,7 +640,7 @@ impl Server {
             Action::Report(block) => Ok(ServerMsg::Notice(block)),
             Action::Place(to) => {
                 self.input(SimInput::Teleport { slot: id.0, to })?;
-                tracing::info!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
+                tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
                 let placed = self
                     .sim
                     .training_placement(id)
