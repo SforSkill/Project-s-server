@@ -68,12 +68,15 @@ pub struct Verified {
     pub ticket_id: uuid::Uuid,
     pub key_id: String,
     pub ranked: bool,
+    /// Issue time of the ticket (Unix ms): of two tickets for one account,
+    /// only the newest is honoured (reconnection, replay of a copy).
+    #[serde(default)]
+    pub issued_at: i64,
 }
 
 /// Checks tickets: key, signature, version, server and validity window.
-/// A ticket may be presented again within its validity (reconnection); the
-/// server refuses an account already verified on another connection, so a
-/// copied ticket cannot open a second slot.
+/// Which ticket wins for an account is decided by `Server::authenticate`:
+/// only the newest one issued by the Core (`issued_at`) is honoured.
 pub struct TicketVerifier {
     server_id: Option<ServerId>,
     keys: BTreeMap<String, VerifyingKey>,
@@ -125,6 +128,7 @@ impl TicketVerifier {
             ticket_id: t.claims.ticket_id,
             key_id: t.key_id,
             ranked: t.claims.ranked,
+            issued_at: t.claims.issued_at,
         })
     }
 }

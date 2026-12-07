@@ -6,7 +6,12 @@ Un replay (`.psrp`) ne connaît que des slots et des pseudos. Un pseudo, ou tout
 
 1. Le joueur obtient un ticket de connexion signé par le Core (aujourd'hui le site, après une connexion Steam). Le format est le contrat `ps_core_protocol::ticket::SignedTicket` de Project-s-protocol : Ed25519 sur `PS-TICKET-V1\0` suivi du JSON des claims.
 2. Le client l'envoie une fois après `Welcome`, dans `ClientMsg::Authenticate` (Project-s-simulation). Un ancien serveur ignore ce message, et un ancien client n'en envoie pas : aucune rupture de protocole.
-3. Le serveur vérifie la clé (`key_id` dans `[core].public_keys`), la signature, la version, le `server_id`, la fenêtre de validité (tolérance d'horloge de 5 s) et refuse un compte déjà vérifié sur une autre connexion (un ticket copié ne peut pas ouvrir un second slot ; le même ticket reste valable pour une reconnexion pendant sa validité). Le client reçoit un `Notice` avec le résultat.
+3. Le serveur vérifie la clé (`key_id` dans `[core].public_keys`), la signature, la version, le `server_id`, la fenêtre de validité (tolérance d'horloge de 5 s) puis applique la règle « un compte, une connexion, le ticket le plus récent gagne » (`issued_at`) :
+   - un ticket plus ancien que le dernier vu pour ce compte est refusé (copie, ticket intercepté rejoué) ;
+   - le même ticket présenté sur une deuxième connexion est refusé ;
+   - un ticket plus récent (le Core en délivre un nouveau à chaque reconnexion, `POST /v1/match/ticket`) prend la place : l'ancienne connexion, souvent à demi ouverte après une coupure, est exclue (`Kicked`).
+
+   La mémoire des tickets vus dure le temps du processus ; un ticket expire au bout de 10 minutes. Le client reçoit un `Notice` avec le résultat.
 4. Le résultat est écrit à côté du replay, dans `<replay>.identity.json` :
 
 ```json
@@ -22,7 +27,7 @@ Un replay (`.psrp`) ne connaît que des slots et des pseudos. Un pseudo, ou tout
   "end_tick": 168000,
   "events": [
     { "kind": "join", "tick": 0, "slot": 0, "name": "Joueur", "bot": false },
-    { "kind": "verified", "tick": 3, "slot": 0, "account_id": "…", "session_id": "…", "ticket_id": "…", "key_id": "site-2026-12", "ranked": false },
+    { "kind": "verified", "tick": 3, "slot": 0, "account_id": "…", "session_id": "…", "ticket_id": "…", "key_id": "site-2026-12", "ranked": false, "issued_at": 1765000000000 },
     { "kind": "rejected", "tick": 9, "slot": 1, "reason": "signature invalide" },
     { "kind": "leave", "tick": 5000, "slot": 0 }
   ]

@@ -74,6 +74,10 @@ pub struct Server {
     /// Verified identities of the current replay (`<replay>.identity.json`).
     identity: Option<IdentityLog>,
     tickets: TicketVerifier,
+    /// Newest ticket seen per account since the server started:
+    /// `(issued_at, ticket_id)`. The Core issues a new ticket for every
+    /// reconnection, so an older one is a copy or a replay.
+    newest_ticket: HashMap<ps_core_protocol::ids::AccountId, (i64, uuid::Uuid)>,
     pub stats: ServerStats,
     last_players_sent: f64,
     ended_at: Option<f64>,
@@ -142,6 +146,7 @@ impl Server {
             recorder: None,
             identity: None,
             tickets: TicketVerifier::new(&cfg_core)?,
+            newest_ticket: HashMap::new(),
             stats: ServerStats::default(),
             last_players_sent: 0.0,
             ended_at: None,
@@ -290,24 +295,58 @@ impl Server {
 
     /// A connection ticket from a joined client: verified against the Core
     /// keys, the result is written beside the replay. Never trusted otherwise.
-    fn authenticate(&mut self, conn: u32, json: &str) {
+    ///
+    /// One account, one connection, newest ticket wins:
+    /// - a ticket older than the newest seen for the account is refused
+    ///   (copy, replay of an intercepted ticket);
+    /// - the same ticket on a second connection is refused;
+    /// - a newer ticket on another connection takes over: the old connection
+    ///   (usually half-open after a network loss) is closed.
+    fn authenticate(&mut self, conn: u32, json: &str, now: f64, out: &mut Datagrams) {
         let Some(slot) = self.clients.get(&conn).and_then(|c| c.player) else {
             return;
         };
         let tick = self.sim.tick;
+        let mut replaced = None;
         let res = self.tickets.verify(json, unix_now_ms()).and_then(|v| {
-            let taken = self.clients.iter().any(|(k, c)| {
-                *k != conn
+            if let Some((iat, tid)) = self.newest_ticket.get(&v.account_id)
+                && (v.issued_at < *iat || (v.issued_at == *iat && v.ticket_id != *tid))
+            {
+                return Err("ticket remplacé par un ticket plus récent".to_string());
+            }
+            let holder = self.clients.iter().find(|(k, c)| {
+                **k != conn
                     && c.verified
                         .as_ref()
                         .is_some_and(|o| o.account_id == v.account_id)
             });
-            if taken {
-                Err("compte déjà connecté sur ce serveur".to_string())
-            } else {
-                Ok(v)
+            match holder {
+                Some((k, c))
+                    if c.verified
+                        .as_ref()
+                        .is_some_and(|o| o.issued_at < v.issued_at) =>
+                {
+                    replaced = Some(*k);
+                    Ok(v)
+                }
+                Some(_) => Err("compte déjà connecté sur ce serveur".to_string()),
+                None => Ok(v),
             }
         });
+        if let Ok(v) = &res {
+            self.newest_ticket
+                .insert(v.account_id, (v.issued_at, v.ticket_id));
+        }
+        if let Some(old) = replaced {
+            self.send(
+                old,
+                Channel::Reliable,
+                &ServerMsg::Kicked("compte reconnecté depuis une autre connexion".into()),
+            );
+            self.endpoint.flush_one(old, now, out);
+            self.endpoint.kick(old, "replaced", now, out);
+            self.drop_client(old, "replaced", now);
+        }
         if let (Ok(v), Some(c)) = (&res, self.clients.get_mut(&conn)) {
             c.verified = Some(v.clone());
         }
@@ -731,7 +770,7 @@ impl Server {
             ClientMsg::Training(line) => self.training(conn, &line, now),
             ClientMsg::Authenticate(ticket) => {
                 if joined {
-                    self.authenticate(conn, &ticket);
+                    self.authenticate(conn, &ticket, now, out);
                 }
             }
             ClientMsg::Leave => {
@@ -2052,5 +2091,101 @@ mod tests {
             e,
             IdentityEvent::Rejected { reason, .. } if reason == "compte déjà connecté sur ce serveur"
         )));
+    }
+
+    /// Reconnection with a newer ticket takes over the old connection; the
+    /// older ticket can no longer be used, even on a fresh connection.
+    #[test]
+    fn newest_ticket_wins_and_older_is_refused() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use ps_core_protocol::ids::{AccountId, MatchId, ServerId, SessionId};
+        use ps_core_protocol::ticket::{SignedTicket, TICKET_VERSION, TicketClaims};
+
+        let key = SigningKey::from_bytes(&[6u8; 32]);
+        let server_id = uuid::Uuid::from_u128(78);
+        let cfg = ServerConfig::from_toml(&format!(
+            "map = \"ps_citadel\"
+profile = \"competitive\"
+bots = 0
+seed = 3
+[core]
+server_id = \"{server_id}\"
+public_keys = {{ k1 = \"{}\" }}
+",
+            hex::encode(key.verifying_key().to_bytes())
+        ))
+        .unwrap();
+        let mut s = Server::new(cfg, data()).unwrap();
+        let now = unix_now_ms();
+        let ticket = |id: u128, issued_at: i64| {
+            let claims = TicketClaims {
+                version: TICKET_VERSION,
+                ticket_id: uuid::Uuid::from_u128(id),
+                account_id: AccountId::from_u128(0xacc),
+                session_id: SessionId::from_u128(2),
+                match_id: MatchId::from_u128(0),
+                server_id: ServerId(server_id),
+                team: Team::Spectator,
+                ranked: false,
+                game_protocol: ps_types::ProtocolVersion { major: 2, minor: 0 },
+                issued_at,
+                expires_at: issued_at + 600_000,
+            };
+            let signature = key.sign(&claims.signing_payload()).to_bytes().to_vec();
+            serde_json::to_string(&SignedTicket {
+                claims,
+                key_id: "k1".into(),
+                signature,
+            })
+            .unwrap()
+        };
+        let (old, new) = (ticket(1, now - 60_000), ticket(2, now - 1_000));
+        let auth = |conn, t: &str| ServerEvent::Message {
+            conn_id: conn,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Authenticate(t.to_string())),
+        };
+        let connect = |conn, port: u16| ServerEvent::Connected {
+            addr: format!("203.0.113.9:{port}").parse().unwrap(),
+            conn_id: conn,
+        };
+        let mut out = Vec::new();
+        let events = vec![
+            connect(1, 4001),
+            join_msg(&s, 1, proto::GAME_PROTOCOL),
+            auth(1, &old),
+        ];
+        s.handle_events(events, 0.0, &mut out);
+        assert!(s.clients[&1].verified.is_some());
+        // Network loss: the player reconnects with the new ticket from the Core.
+        let events = vec![
+            connect(2, 4002),
+            join_msg(&s, 2, proto::GAME_PROTOCOL),
+            auth(2, &new),
+        ];
+        s.handle_events(events, 1.0, &mut out);
+        assert!(!s.clients.contains_key(&1), "old connection closed");
+        assert_eq!(
+            s.clients[&2].verified.as_ref().map(|v| v.ticket_id),
+            Some(uuid::Uuid::from_u128(2))
+        );
+        // The old ticket (copied, intercepted) is refused everywhere now.
+        let events = vec![
+            connect(3, 4003),
+            join_msg(&s, 3, proto::GAME_PROTOCOL),
+            auth(3, &old),
+        ];
+        s.handle_events(events, 2.0, &mut out);
+        assert!(s.clients[&3].verified.is_none());
+        assert!(s.clients[&2].verified.is_some());
+        // The same new ticket on yet another connection is refused too.
+        let events = vec![
+            connect(4, 4004),
+            join_msg(&s, 4, proto::GAME_PROTOCOL),
+            auth(4, &new),
+        ];
+        s.handle_events(events, 3.0, &mut out);
+        assert!(s.clients[&4].verified.is_none());
+        assert_eq!(s.stats.tickets_verified, 2);
     }
 }
