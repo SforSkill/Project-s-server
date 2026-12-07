@@ -6,4 +6,4 @@ forbid = ["bevy*", "wgpu*", "winit", "egui*", "rodio", "cpal", "alsa*", "ps-engi
 internal = ["ps-physics"]
 
 [rules."ps-server"]
-internal = ["ps-visibility", "ps-sim-core", "ps-physics", "ps-transport", "ps-hitreg", "ps-weapons", "ps-rules", "ps-sim", "ps-sim-net"]
+internal = ["ps-visibility", "ps-sim-core", "ps-physics", "ps-transport", "ps-hitreg", "ps-weapons", "ps-rules", "ps-sim", "ps-sim-net", "ps-core-protocol", "ps-types"]

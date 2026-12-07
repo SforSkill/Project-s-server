@@ -27,3 +27,12 @@ motd = "Bienvenue sur Projet S (alpha)"
 # reaction_variability = 0.20
 # human_error = 0.25
 # personality_spread = 0.10     # difference between bots
+
+# Identité vérifiée des joueurs (facultatif). Avec cette table, le serveur
+# vérifie les tickets de connexion signés par le Core (Ed25519, contrat
+# ps_core_protocol::ticket) et écrit les comptes vérifiés à côté de chaque
+# replay (`<replay>.identity.json`). Sans elle, tous les joueurs restent « non
+# vérifiés » : leurs matchs ne comptent pas dans les classements officiels.
+# [core]
+# server_id = "00000000-0000-0000-0000-000000000000"
+# public_keys = { "site-2026-12" = "<clé publique Ed25519, 64 caractères hexadécimaux>" }

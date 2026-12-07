@@ -16,7 +16,7 @@ required-features = ["admin"]
 [features]
 default = ["admin"]
 # HTTP admin API and Prometheus metrics (dedicated server only).
-admin = ["dep:axum", "dep:tokio", "dep:prometheus-client", "dep:serde_json", "dep:ctrlc", "dep:tracing-subscriber"]
+admin = ["dep:axum", "dep:tokio", "dep:prometheus-client", "dep:ctrlc", "dep:tracing-subscriber"]
 
 [dependencies]
 ps-sim-core.workspace = true
@@ -33,10 +33,15 @@ serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
 getrandom.workspace = true
+ps-core-protocol.workspace = true
+ps-types.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+uuid.workspace = true
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 prometheus-client = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 ctrlc = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 

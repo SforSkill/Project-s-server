@@ -2,6 +2,7 @@
 //! datagrams. The socket loop lives in [`crate::run`]; tests drive it directly.
 
 use crate::config::ServerConfig;
+use crate::identity::{IDENTITY_FORMAT, IdentityDoc, IdentityEvent, IdentityLog, TicketVerifier};
 use crate::stats::ServerStats;
 use crate::training::{self, Action};
 use glam::Vec3;
@@ -51,6 +52,8 @@ struct Client {
     late_cmds: u64,
     /// Rate limit of the training commands.
     training: training::Budget,
+    /// Account proved by a Core ticket on this connection.
+    verified: Option<crate::identity::Verified>,
 }
 
 /// Slot kept for a disconnected player.
@@ -68,6 +71,9 @@ pub struct Server {
     clients: HashMap<u32, Client>,
     reserved: Vec<Reserved>,
     recorder: Option<Recorder<BufWriter<File>>>,
+    /// Verified identities of the current replay (`<replay>.identity.json`).
+    identity: Option<IdentityLog>,
+    tickets: TicketVerifier,
     pub stats: ServerStats,
     last_players_sent: f64,
     ended_at: Option<f64>,
@@ -106,6 +112,13 @@ fn build_sim(data: &Arc<GameData>, cfg: &ServerConfig, seed: u64) -> Result<Sim,
     Sim::new(data.clone(), level, rules, sim_cfg, seed)
 }
 
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn random_u64() -> u64 {
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).expect("OS random generator");
@@ -117,6 +130,7 @@ impl Server {
         cfg.validate()?;
         let seed = cfg.seed.unwrap_or_else(random_u64);
         let sim = build_sim(&data, &cfg, seed)?;
+        let cfg_core = cfg.core.clone();
         let endpoint = ServerEndpoint::new(cfg.max_clients);
         let mut s = Server {
             cfg,
@@ -126,6 +140,8 @@ impl Server {
             clients: HashMap::new(),
             reserved: Vec::new(),
             recorder: None,
+            identity: None,
+            tickets: TicketVerifier::new(&cfg_core)?,
             stats: ServerStats::default(),
             last_players_sent: 0.0,
             ended_at: None,
@@ -171,16 +187,44 @@ impl Server {
             data_fingerprint: self.data.fingerprint(),
             started_unix: unix,
         };
-        let path = dir.join(format!(
+        // Two matches can start in the same second (map change right after
+        // a start): never overwrite a replay.
+        let mut path = dir.join(format!(
             "{}_{}_{}.psrp",
             unix, self.cfg.map, self.cfg.profile
         ));
+        let mut n = 1;
+        while path.exists() {
+            path = dir.join(format!(
+                "{}_{}_{}-{n}.psrp",
+                unix, self.cfg.map, self.cfg.profile
+            ));
+            n += 1;
+        }
         match File::create(&path)
             .map_err(|e| e.to_string())
             .and_then(|f| Recorder::new(BufWriter::new(f), &header).map_err(|e| e.to_string()))
         {
             Ok(r) => {
                 self.recorder = Some(r);
+                self.identity = Some(IdentityLog::new(
+                    &path,
+                    IdentityDoc {
+                        format: IDENTITY_FORMAT,
+                        replay: path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        server_id: self.cfg.core.server_id,
+                        server_version: env!("CARGO_PKG_VERSION").into(),
+                        game_protocol: proto::GAME_PROTOCOL,
+                        data_fingerprint: format!("{:016x}", self.data.fingerprint()),
+                        started_unix: unix,
+                        closed_unix: None,
+                        end_tick: None,
+                        events: Vec::new(),
+                    },
+                ));
                 self.note(format!("enregistrement du replay : {}", path.display()));
             }
             Err(e) => tracing::warn!("replay non enregistré : {e}"),
@@ -207,9 +251,95 @@ impl Server {
                 },
                 (i, _) => i,
             };
-            rec.input(self.sim.tick, i);
+            let tick = self.sim.tick;
+            if let Some(log) = &mut self.identity {
+                match (&i, &r) {
+                    (
+                        SimInput::Join {
+                            slot, name, bot, ..
+                        },
+                        _,
+                    ) => log.push(IdentityEvent::Join {
+                        tick,
+                        slot: *slot,
+                        name: name.clone(),
+                        bot: *bot,
+                    }),
+                    (SimInput::Leave { slot }, _) => {
+                        log.push(IdentityEvent::Leave { tick, slot: *slot })
+                    }
+                    _ => {}
+                }
+            }
+            rec.input(tick, i);
         }
         r
+    }
+
+    /// Closes the replay and its identity document (match over, map change,
+    /// write error, shutdown).
+    fn finish_recording(&mut self) {
+        if let Some(r) = &mut self.recorder {
+            let _ = r.finish(self.sim.tick);
+        }
+        self.recorder = None;
+        if let Some(mut log) = self.identity.take() {
+            log.close(self.sim.tick, unix_now_ms() as u64 / 1000);
+        }
+    }
+
+    /// A connection ticket from a joined client: verified against the Core
+    /// keys, the result is written beside the replay. Never trusted otherwise.
+    fn authenticate(&mut self, conn: u32, json: &str) {
+        let Some(slot) = self.clients.get(&conn).and_then(|c| c.player) else {
+            return;
+        };
+        let tick = self.sim.tick;
+        let res = self.tickets.verify(json, unix_now_ms()).and_then(|v| {
+            let taken = self.clients.iter().any(|(k, c)| {
+                *k != conn
+                    && c.verified
+                        .as_ref()
+                        .is_some_and(|o| o.account_id == v.account_id)
+            });
+            if taken {
+                Err("compte déjà connecté sur ce serveur".to_string())
+            } else {
+                Ok(v)
+            }
+        });
+        if let (Ok(v), Some(c)) = (&res, self.clients.get_mut(&conn)) {
+            c.verified = Some(v.clone());
+        }
+        let (event, notice) = match res {
+            Ok(v) => {
+                let who = format!("compte vérifié ({})", v.account_id);
+                (
+                    IdentityEvent::Verified {
+                        tick,
+                        slot: slot.0,
+                        who: v,
+                    },
+                    who,
+                )
+            }
+            Err(reason) => (
+                IdentityEvent::Rejected {
+                    tick,
+                    slot: slot.0,
+                    reason: reason.clone(),
+                },
+                format!("ticket refusé : {reason}"),
+            ),
+        };
+        self.stats.tickets += 1;
+        if matches!(event, IdentityEvent::Verified { .. }) {
+            self.stats.tickets_verified += 1;
+        }
+        if let Some(log) = &mut self.identity {
+            log.push(event);
+        }
+        self.send(conn, Channel::Reliable, &ServerMsg::Notice(notice));
     }
 
     pub fn add_bot(&mut self, team: Option<Team>) -> Option<PlayerId> {
@@ -309,6 +439,7 @@ impl Server {
                             token: 0,
                             late_cmds: 0,
                             training: training::Budget::default(),
+                            verified: None,
                         },
                     );
                 }
@@ -598,6 +729,11 @@ impl Server {
                 self.send(conn, Channel::Reliable, &ServerMsg::Notice(r));
             }
             ClientMsg::Training(line) => self.training(conn, &line, now),
+            ClientMsg::Authenticate(ticket) => {
+                if joined {
+                    self.authenticate(conn, &ticket);
+                }
+            }
             ClientMsg::Leave => {
                 self.endpoint.kick(conn, "leave", now, out);
                 self.drop_client(conn, "leave", now);
@@ -794,10 +930,7 @@ impl Server {
             Ok(s) => s,
             Err(e) => return e,
         };
-        if let Some(r) = &mut self.recorder {
-            let _ = r.finish(self.sim.tick);
-        }
-        self.recorder = None;
+        self.finish_recording();
         let bots = self
             .sim
             .iter_players()
@@ -838,6 +971,18 @@ impl Server {
                 c.host
             };
             if let Some(id) = id {
+                // The new replay carries the accounts already proved on this
+                // connection (the ticket is not sent again).
+                let tick = self.sim.tick;
+                if let (Some(v), Some(log)) =
+                    (self.clients[&conn].verified.clone(), &mut self.identity)
+                {
+                    log.push(IdentityEvent::Verified {
+                        tick,
+                        slot: id.0,
+                        who: v,
+                    });
+                }
                 let w = Welcome {
                     you: id.0,
                     server_name: self.cfg.name.clone(),
@@ -961,6 +1106,9 @@ impl Server {
         {
             tracing::warn!("écriture du replay impossible, enregistrement arrêté");
             self.recorder = None;
+            if let Some(mut log) = self.identity.take() {
+                log.close(tick, unix_now_ms() as u64 / 1000);
+            }
         }
         let t0 = std::time::Instant::now();
         self.sim.step(&mut cmds);
@@ -1548,10 +1696,7 @@ impl Server {
 
     /// Ends the current replay cleanly (server shutdown).
     pub fn shutdown(&mut self, now: f64, out: &mut Datagrams) {
-        if let Some(r) = &mut self.recorder {
-            let _ = r.finish(self.sim.tick);
-        }
-        self.recorder = None;
+        self.finish_recording();
         let ids: Vec<u32> = self.clients.keys().copied().collect();
         for id in ids {
             self.send(
@@ -1796,5 +1941,116 @@ mod tests {
         let summary = play(data(), std::fs::File::open(&file).unwrap(), |_| {}).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(summary.final_hash, expected);
+    }
+
+    /// A joined client sends a Core ticket: the verified account is written
+    /// beside the replay, keyed by its slot; a copied ticket is refused.
+    #[test]
+    fn verified_ticket_is_written_beside_the_replay() {
+        use crate::identity::{IdentityDoc, IdentityEvent, sidecar_path};
+        use ed25519_dalek::{Signer, SigningKey};
+        use ps_core_protocol::ids::{AccountId, MatchId, ServerId, SessionId};
+        use ps_core_protocol::ticket::{SignedTicket, TICKET_VERSION, TicketClaims};
+
+        let dir = std::env::temp_dir().join(format!("ps-server-ticket-{}", std::process::id()));
+        let key = SigningKey::from_bytes(&[5u8; 32]);
+        let server_id = uuid::Uuid::from_u128(77);
+        let mut cfg = ServerConfig::from_toml(&format!(
+            "map = \"ps_citadel\"\nprofile = \"competitive\"\nbots = 0\nseed = 3\n[core]\nserver_id = \"{server_id}\"\npublic_keys = {{ k1 = \"{}\" }}\n",
+            hex::encode(key.verifying_key().to_bytes())
+        ))
+        .unwrap();
+        cfg.replay_dir = Some(dir.clone());
+        let mut s = Server::new(cfg, data()).unwrap();
+        let now = unix_now_ms();
+        let claims = TicketClaims {
+            version: TICKET_VERSION,
+            ticket_id: uuid::Uuid::from_u128(1),
+            account_id: AccountId::from_u128(0xacc),
+            session_id: SessionId::from_u128(2),
+            match_id: MatchId::from_u128(0),
+            server_id: ServerId(server_id),
+            team: Team::Spectator,
+            ranked: false,
+            game_protocol: ps_types::ProtocolVersion { major: 2, minor: 0 },
+            issued_at: now,
+            expires_at: now + 600_000,
+        };
+        let signature = key.sign(&claims.signing_payload()).to_bytes().to_vec();
+        let ticket = serde_json::to_string(&SignedTicket {
+            claims,
+            key_id: "k1".into(),
+            signature,
+        })
+        .unwrap();
+        let addr: SocketAddr = "203.0.113.7:4000".parse().unwrap();
+        let auth = |conn| ServerEvent::Message {
+            conn_id: conn,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Authenticate(ticket.clone())),
+        };
+        let events = vec![
+            ServerEvent::Connected { addr, conn_id: 9 },
+            join_msg(&s, 9, proto::GAME_PROTOCOL),
+            auth(9),
+            ServerEvent::Connected {
+                addr: "203.0.113.8:4000".parse().unwrap(),
+                conn_id: 10,
+            },
+            join_msg(&s, 10, proto::GAME_PROTOCOL),
+            auth(10),
+        ];
+        let mut out = Vec::new();
+        s.handle_events(events, 0.0, &mut out);
+        assert_eq!((s.stats.tickets, s.stats.tickets_verified), (2, 1));
+        let slot = s.clients[&9].player.unwrap().0;
+        // A map change starts a new replay: the proved account follows.
+        s.change_map(None, None);
+        let new_slot = s.clients[&9].player.unwrap().0;
+        s.shutdown(0.0, &mut out);
+        let mut replays: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "psrp"))
+            .collect();
+        replays.sort();
+        assert_eq!(replays.len(), 2);
+        let docs: Vec<IdentityDoc> = replays
+            .iter()
+            .map(|r| serde_json::from_slice(&std::fs::read(sidecar_path(r)).unwrap()).unwrap())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let verified_in = |d: &IdentityDoc| -> Vec<(u8, AccountId)> {
+            d.events
+                .iter()
+                .filter_map(|e| match e {
+                    IdentityEvent::Verified { slot, who, .. } => Some((*slot, who.account_id)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let acc = AccountId::from_u128(0xacc);
+        assert!(docs.iter().all(|d| d.closed_unix.is_some()));
+        assert!(docs.iter().any(|d| verified_in(d) == vec![(slot, acc)]));
+        assert!(docs.iter().any(|d| verified_in(d) == vec![(new_slot, acc)]));
+        let doc = docs
+            .iter()
+            .find(|d| {
+                d.events
+                    .iter()
+                    .any(|e| matches!(e, IdentityEvent::Rejected { .. }))
+            })
+            .expect("first replay");
+        assert_eq!(doc.server_id, Some(server_id));
+        assert!(
+            doc.events.iter().any(
+                |e| matches!(e, IdentityEvent::Join { slot: s, bot: false, .. } if *s == slot)
+            )
+        );
+        assert!(doc.events.iter().any(|e| matches!(
+            e,
+            IdentityEvent::Rejected { reason, .. } if reason == "compte déjà connecté sur ce serveur"
+        )));
     }
 }

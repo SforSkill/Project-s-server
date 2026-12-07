@@ -39,6 +39,9 @@ pub struct ServerConfig {
     /// Local listen server: the loopback client may use host commands.
     pub listen_host: bool,
     pub seed: Option<u64>,
+    /// `[core]`: server id and Core public keys, to verify connection
+    /// tickets (see [`crate::identity`]).
+    pub core: crate::identity::CoreConfig,
 }
 
 impl Default for ServerConfig {
@@ -63,6 +66,7 @@ impl Default for ServerConfig {
             motd: "Bienvenue sur Projet S (alpha)".into(),
             listen_host: false,
             seed: None,
+            core: Default::default(),
         }
     }
 }
@@ -86,6 +90,7 @@ impl ServerConfig {
         if let Some(b) = &self.bot {
             b.validate()?;
         }
+        self.core.validate()?;
         Ok(())
     }
 
