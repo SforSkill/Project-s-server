@@ -345,4 +345,34 @@ mod tests {
         assert_eq!(back.closed_unix, Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Vector shared with the website ticket issuer (PHP, libsodium): the
+    /// signed bytes are the context plus the JSON of the claims in field
+    /// order; any other implementation must produce this exact signature.
+    #[test]
+    fn shared_vector_from_the_website() {
+        let claims_json = r#"{"version":1,"ticket_id":"00000000-0000-0000-0000-000000000001","account_id":"00000000-0000-0000-0000-00000000002a","session_id":"00000000-0000-0000-0000-00000000002b","match_id":"00000000-0000-0000-0000-000000000000","server_id":"00000000-0000-0000-0000-000000005e5e","team":"Spectator","ranked":false,"game_protocol":{"major":2,"minor":0},"issued_at":1000000,"expires_at":1600000}"#;
+        let sig_hex = "004ac4f48fb21feb1f061653d141e5d9265dc178523927eabc527f37b72bc5120575dd143e81816d889a1ee66db049487dfe2325b1e7f72c897a507a5c8cd509";
+        let claims: TicketClaims = serde_json::from_str(claims_json).unwrap();
+        assert_eq!(serde_json::to_string(&claims).unwrap(), claims_json);
+        assert_eq!(
+            hex::encode(key().verifying_key().to_bytes()),
+            "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+        );
+        assert_eq!(
+            hex::encode(key().sign(&claims.signing_payload()).to_bytes()),
+            sig_hex
+        );
+        let t = serde_json::to_string(&SignedTicket {
+            claims,
+            key_id: "k1".into(),
+            signature: hex::decode(sig_hex).unwrap(),
+        })
+        .unwrap();
+        let v = TicketVerifier::new(&cfg()).unwrap();
+        assert_eq!(
+            v.verify(&t, 1_000_001).unwrap().account_id,
+            AccountId::from_u128(42)
+        );
+    }
 }
