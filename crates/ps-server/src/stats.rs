@@ -15,6 +15,9 @@ pub struct ServerStats {
     pub bytes_out: u64,
     pub rejected_packets: u64,
     pub bad_messages: u64,
+    /// Connection tickets received, and those that passed verification.
+    pub tickets: u64,
+    pub tickets_verified: u64,
     pub missing_cmds: u64,
     pub snapshots: u64,
     pub snapshot_bytes: u64,

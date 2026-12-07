@@ -5,6 +5,7 @@
 //! same server for local play ([`run::spawn_local`]).
 
 pub mod config;
+pub mod identity;
 pub mod run;
 pub mod server;
 pub mod stats;
