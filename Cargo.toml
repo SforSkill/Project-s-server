@@ -11,11 +11,15 @@ publish = false
 repository = "https://github.com/SforSkill/Project-s-server"
 
 [workspace.dependencies]
+# Core link: plain HTTP on the private network, no TLS stack.
+ureq = { version = "3", default-features = false, features = ["json"] }
 ps-visibility = { path = "crates/ps-visibility" }
 
 ps-transport = { git = "https://github.com/SforSkill/Project-s-netcode", tag = "v0.1.0" }
-ps-core-protocol = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.1.1" }
-ps-types = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.1.1" }
+# Commit of SforSkill/Project-s-protocol#5 (Allocation, HeartbeatReply,
+# PresenceReport): back to a tag once v0.2.0 is released.
+ps-core-protocol = { git = "https://github.com/SforSkill/Project-s-protocol", rev = "4d437cd" }
+ps-types = { git = "https://github.com/SforSkill/Project-s-protocol", rev = "4d437cd" }
 ps-sim-core = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
 ps-physics = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
 ps-hitreg = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }

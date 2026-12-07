@@ -5,6 +5,9 @@
 //! same server for local play ([`run::spawn_local`]).
 
 pub mod config;
+#[cfg(feature = "core-link")]
+pub mod core_link;
+pub mod hosting;
 pub mod identity;
 pub mod run;
 pub mod server;

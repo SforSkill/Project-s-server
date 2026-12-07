@@ -76,4 +76,8 @@ pub struct Status {
     /// (name, team, kills, deaths, bot)
     pub players: Vec<(String, String, u32, u32, bool)>,
     pub stats: ServerStats,
+    /// Official match allocated by the Core, and whether it started (a
+    /// roster player proved their account).
+    pub core_match: Option<ps_core_protocol::ids::MatchId>,
+    pub core_started: bool,
 }

@@ -2,10 +2,13 @@
 //! datagrams. The socket loop lives in [`crate::run`]; tests drive it directly.
 
 use crate::config::ServerConfig;
+use crate::hosting::{AUTH_GRACE, CoreOut, Hosting};
 use crate::identity::{IDENTITY_FORMAT, IdentityDoc, IdentityEvent, IdentityLog, TicketVerifier};
 use crate::stats::ServerStats;
 use crate::training::{self, Action};
 use glam::Vec3;
+use ps_core_protocol::heartbeat::{Allocation, Presence};
+use ps_core_protocol::ids::AccountId;
 use ps_rules::Mode;
 use ps_sim::bots::BotTuning;
 use ps_sim::{BombState, Controller, GameData, GameEvent, Level, ShotReport, Sim, SimConfig};
@@ -54,6 +57,8 @@ struct Client {
     training: training::Budget,
     /// Account proved by a Core ticket on this connection.
     verified: Option<crate::identity::Verified>,
+    /// When the client joined (official matches: ticket deadline).
+    joined_at: f64,
 }
 
 /// Slot kept for a disconnected player.
@@ -78,6 +83,10 @@ pub struct Server {
     /// `(issued_at, ticket_id)`. The Core issues a new ticket for every
     /// reconnection, so an older one is a copy or a replay.
     newest_ticket: HashMap<ps_core_protocol::ids::AccountId, (i64, uuid::Uuid)>,
+    /// Official match allocated by the Core, if any.
+    hosting: Option<Hosting>,
+    /// Reports for the Core, sent by the link thread.
+    core_out: Vec<CoreOut>,
     pub stats: ServerStats,
     last_players_sent: f64,
     ended_at: Option<f64>,
@@ -116,7 +125,7 @@ fn build_sim(data: &Arc<GameData>, cfg: &ServerConfig, seed: u64) -> Result<Sim,
     Sim::new(data.clone(), level, rules, sim_cfg, seed)
 }
 
-fn unix_now_ms() -> i64 {
+pub(crate) fn unix_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -147,6 +156,8 @@ impl Server {
             identity: None,
             tickets: TicketVerifier::new(&cfg_core)?,
             newest_ticket: HashMap::new(),
+            hosting: None,
+            core_out: Vec::new(),
             stats: ServerStats::default(),
             last_players_sent: 0.0,
             ended_at: None,
@@ -309,6 +320,14 @@ impl Server {
         let tick = self.sim.tick;
         let mut replaced = None;
         let res = self.tickets.verify(json, unix_now_ms()).and_then(|v| {
+            if let Some(h) = &self.hosting {
+                if v.match_id != h.match_id().0 {
+                    return Err("ticket d'un autre match".to_string());
+                }
+                if h.team_of(v.account_id).is_none() || h.team_of(v.account_id) != v.team {
+                    return Err("compte absent de l'effectif de ce match".to_string());
+                }
+            }
             if let Some((iat, tid)) = self.newest_ticket.get(&v.account_id)
                 && (v.issued_at < *iat || (v.issued_at == *iat && v.ticket_id != *tid))
             {
@@ -349,6 +368,9 @@ impl Server {
         }
         if let (Ok(v), Some(c)) = (&res, self.clients.get_mut(&conn)) {
             c.verified = Some(v.clone());
+        }
+        if let Ok(v) = &res {
+            self.on_verified(conn, v.account_id);
         }
         let (event, notice) = match res {
             Ok(v) => {
@@ -479,6 +501,7 @@ impl Server {
                             late_cmds: 0,
                             training: training::Budget::default(),
                             verified: None,
+                            joined_at: 0.0,
                         },
                     );
                 }
@@ -526,6 +549,18 @@ impl Server {
         let Some(c) = self.clients.remove(&conn) else {
             return;
         };
+        // A roster player left an official match: the Core keeps them on it
+        // and issues a new ticket when they come back. A connection replaced
+        // by a newer one is not a departure.
+        if let (Some(h), Some(v)) = (&mut self.hosting, &c.verified)
+            && reason != "replaced"
+            && !h.reported
+            && h.team_of(v.account_id).is_some()
+            && h.away.insert(v.account_id)
+        {
+            let o = h.presence(v.account_id, Presence::Disconnected);
+            self.core_out.push(o);
+        }
         let Some(id) = c.player else { return };
         self.note(format!("{} s'est déconnecté ({reason})", c.name));
         let round_based = matches!(self.sim.mode(), Mode::Competitive | Mode::Duel);
@@ -641,6 +676,7 @@ impl Server {
                     c.player = Some(id);
                     c.name = name.clone();
                     c.joined = true;
+                    c.joined_at = now;
                     c.token = token;
                     c.host
                 };
@@ -705,6 +741,16 @@ impl Server {
                 let Some(id) = self.clients[&conn].player else {
                     return;
                 };
+                if self.hosting.is_some() {
+                    self.send(
+                        conn,
+                        Channel::Reliable,
+                        &ServerMsg::Notice(
+                            "match officiel : les équipes sont fixées par le matchmaking".into(),
+                        ),
+                    );
+                    return;
+                }
                 if let Err(e) = self.input(SimInput::Team {
                     slot: id.0,
                     team: t,
@@ -1178,7 +1224,14 @@ impl Server {
             self.send_players();
         }
         // Back to warmup some time after the end of a match.
-        if self.sim.rules.phase == ps_rules::Phase::GameOver {
+        if self.sim.rules.phase == ps_rules::Phase::GameOver
+            && self.hosting.as_ref().is_some_and(|h| !h.reported)
+        {
+            self.report_result();
+        }
+        self.exclude_unverified(now, out);
+        // An official match ends when the Core stops allocating it.
+        if self.sim.rules.phase == ps_rules::Phase::GameOver && self.hosting.is_none() {
             let at = *self.ended_at.get_or_insert(now);
             if now - at > 20.0 {
                 let r = self.change_map(None, None);
@@ -1748,6 +1801,190 @@ impl Server {
         }
     }
 
+    /// The Core's answer to the last heartbeat. The same allocation comes
+    /// back every time: only a change does something.
+    pub fn set_allocation(&mut self, alloc: Option<Allocation>, now: f64, out: &mut Datagrams) {
+        match alloc {
+            Some(a)
+                if self
+                    .hosting
+                    .as_ref()
+                    .is_some_and(|h| h.match_id() == a.match_id) => {}
+            Some(a) => {
+                self.note(format!(
+                    "match officiel {} alloué : {} joueurs, carte {}",
+                    a.match_id.0,
+                    a.roster.len(),
+                    a.map
+                ));
+                // The server belongs to the roster now: everyone else leaves.
+                let keep = |c: &Client| {
+                    c.verified.as_ref().is_some_and(|v| {
+                        v.match_id == a.match_id.0
+                            && a.roster
+                                .iter()
+                                .any(|r| r.account_id == v.account_id && Some(r.team) == v.team)
+                    })
+                };
+                let others: Vec<u32> = self
+                    .clients
+                    .iter()
+                    .filter(|(_, c)| !keep(c))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in others {
+                    self.exclude(k, "serveur réservé à un match officiel", now, out);
+                }
+                let map = a.map.clone();
+                self.hosting = Some(Hosting::new(a));
+                let r = self.change_map(Some(map), None);
+                self.note(r);
+                let kept: Vec<(u32, AccountId)> = self
+                    .clients
+                    .iter()
+                    .filter_map(|(k, c)| c.verified.as_ref().map(|v| (*k, v.account_id)))
+                    .collect();
+                for (k, a) in kept {
+                    self.on_verified(k, a);
+                }
+            }
+            None if self.hosting.is_some() => {
+                // Completed or aborted on the Core side: back to warmup.
+                if let Some(h) = self.hosting.take() {
+                    self.note(format!("fin du match officiel {}", h.match_id().0));
+                }
+                let r = self.change_map(None, None);
+                self.note(r);
+            }
+            None => {}
+        }
+    }
+
+    /// Reports waiting for the Core link.
+    pub fn take_core_out(&mut self) -> Vec<CoreOut> {
+        std::mem::take(&mut self.core_out)
+    }
+
+    /// A roster account proved itself: right side, match started, return
+    /// reported.
+    fn on_verified(&mut self, conn: u32, account: AccountId) {
+        let Some(h) = &mut self.hosting else { return };
+        let Some(team) = h.team_of(account) else {
+            return;
+        };
+        if h.started_at.is_none() {
+            h.started_at = Some(unix_now_ms());
+        }
+        if h.away.remove(&account) {
+            let o = h.presence(account, Presence::Reconnected);
+            self.core_out.push(o);
+        }
+        let side = self
+            .sim
+            .rules
+            .side_of(ps_rules::Squad(Hosting::squad_of(team)));
+        if let Some(id) = self.clients.get(&conn).and_then(|c| c.player)
+            && self.sim.player(id).is_some_and(|p| p.team != side)
+            && let Err(e) = self.input(SimInput::Team {
+                slot: id.0,
+                team: side,
+            })
+        {
+            tracing::warn!("match officiel : camp de {account} non appliqué : {e}");
+        }
+    }
+
+    /// Official match: a client without a valid ticket after the grace
+    /// period is excluded.
+    fn exclude_unverified(&mut self, now: f64, out: &mut Datagrams) {
+        if self.hosting.is_none() {
+            return;
+        }
+        let late: Vec<u32> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.joined && c.verified.is_none() && now - c.joined_at > AUTH_GRACE)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in late {
+            self.exclude(k, "match officiel : ticket de connexion requis", now, out);
+        }
+    }
+
+    fn exclude(&mut self, conn: u32, why: &str, now: f64, out: &mut Datagrams) {
+        self.send(conn, Channel::Reliable, &ServerMsg::Kicked(why.into()));
+        self.endpoint.flush_one(conn, now, out);
+        self.endpoint.kick(conn, "excluded", now, out);
+        self.drop_client(conn, "leave", now);
+    }
+
+    /// End of an official match: one result, built from the rules and the
+    /// roster (a player who never came back is marked as having abandoned).
+    fn report_result(&mut self) {
+        use ps_core_protocol::ids::ServerId;
+        use ps_core_protocol::results::{MatchOutcome, MatchResult, PlayerResult};
+        let Some(h) = &self.hosting else { return };
+        let rules = &self.sim.rules;
+        let outcome = match rules.winner() {
+            Some(Some(ps_rules::Squad(0))) => MatchOutcome::Winner(ps_types::Team::Attack),
+            Some(Some(_)) => MatchOutcome::Winner(ps_types::Team::Defense),
+            Some(None) => MatchOutcome::Draw,
+            None => MatchOutcome::Aborted,
+        };
+        let rounds = u32::from(rules.scores[0]) + u32::from(rules.scores[1]);
+        let ended_at = unix_now_ms();
+        let players = h
+            .alloc
+            .roster
+            .iter()
+            .map(|r| {
+                let stats = self
+                    .clients
+                    .values()
+                    .find(|c| {
+                        c.verified
+                            .as_ref()
+                            .is_some_and(|v| v.account_id == r.account_id)
+                    })
+                    .and_then(|c| c.player)
+                    .and_then(|id| self.sim.player(id))
+                    .map(|p| p.stats.clone())
+                    .unwrap_or_default();
+                PlayerResult {
+                    account_id: r.account_id,
+                    team: r.team,
+                    kills: stats.kills,
+                    deaths: stats.deaths,
+                    assists: stats.assists,
+                    damage: stats.damage,
+                    rounds_played: rounds,
+                    abandoned: h.away.contains(&r.account_id),
+                }
+            })
+            .collect();
+        let result = MatchResult {
+            match_id: h.alloc.match_id,
+            server_id: ServerId(self.cfg.core.server_id.unwrap_or_default()),
+            mode: h.alloc.mode.clone(),
+            config_version: format!("{} {}", self.cfg.profile, env!("CARGO_PKG_VERSION")),
+            outcome,
+            rounds_attack: rules.scores[0].into(),
+            rounds_defense: rules.scores[1].into(),
+            started_at: h.started_at.unwrap_or(ended_at - 1).min(ended_at - 1),
+            ended_at,
+            players,
+            replay_key: None,
+        };
+        self.note(format!(
+            "match officiel {} terminé : {}-{}",
+            result.match_id.0, result.rounds_attack, result.rounds_defense
+        ));
+        self.core_out.push(CoreOut::Result(Box::new(result)));
+        if let Some(h) = &mut self.hosting {
+            h.reported = true;
+        }
+    }
+
     pub fn status(&self) -> crate::stats::Status {
         crate::stats::Status {
             name: self.cfg.name.clone(),
@@ -1774,6 +2011,11 @@ impl Server {
                 })
                 .collect(),
             stats: self.stats.clone(),
+            core_match: self.hosting.as_ref().map(Hosting::match_id),
+            core_started: self
+                .hosting
+                .as_ref()
+                .is_some_and(|h| h.started_at.is_some()),
         }
     }
 }
@@ -2009,7 +2251,7 @@ mod tests {
             session_id: SessionId::from_u128(2),
             match_id: MatchId::from_u128(0),
             server_id: ServerId(server_id),
-            team: Team::Spectator,
+            team: ps_types::Team::Spectator,
             ranked: false,
             game_protocol: ps_types::ProtocolVersion { major: 2, minor: 0 },
             issued_at: now,
@@ -2125,7 +2367,7 @@ public_keys = {{ k1 = \"{}\" }}
                 session_id: SessionId::from_u128(2),
                 match_id: MatchId::from_u128(0),
                 server_id: ServerId(server_id),
-                team: Team::Spectator,
+                team: ps_types::Team::Spectator,
                 ranked: false,
                 game_protocol: ps_types::ProtocolVersion { major: 2, minor: 0 },
                 issued_at,
@@ -2188,4 +2430,189 @@ public_keys = {{ k1 = \"{}\" }}
         assert!(s.clients[&4].verified.is_none());
         assert_eq!(s.stats.tickets_verified, 2);
     }
+
+    /// Official match: roster only (ticket for this match, right team),
+    /// sides from the roster, intruders excluded, departures and returns
+    /// reported, one result at the end.
+    #[test]
+    fn official_match_follows_the_core_allocation() {
+        use crate::hosting::CoreOut;
+        use ed25519_dalek::{Signer, SigningKey};
+        use ps_core_protocol::heartbeat::{Allocation, Presence, RosterEntry};
+        use ps_core_protocol::ids::{AccountId, MatchId, ServerId, SessionId};
+        use ps_core_protocol::results::MatchOutcome;
+        use ps_core_protocol::ticket::{SignedTicket, TICKET_VERSION, TicketClaims};
+        use ps_types::Team as T;
+
+        let key = SigningKey::from_bytes(&[8u8; 32]);
+        let server_id = uuid::Uuid::from_u128(79);
+        let cfg = ServerConfig::from_toml(&format!(
+            "map = \"ps_citadel\"\nprofile = \"competitive\"\nbots = 0\nseed = 3\nfill_with_bots = false\n[core]\nserver_id = \"{server_id}\"\npublic_keys = {{ k1 = \"{}\" }}\n",
+            hex::encode(key.verifying_key().to_bytes())
+        ))
+        .unwrap();
+        let mut s = Server::new(cfg, data()).unwrap();
+        let (mid, other_mid) = (MatchId::from_u128(500), MatchId::from_u128(501));
+        let (a, b, stranger) = (
+            AccountId::from_u128(1),
+            AccountId::from_u128(2),
+            AccountId::from_u128(3),
+        );
+        let now = unix_now_ms();
+        let ticket = |id: u128, acc: AccountId, m: MatchId, team: T, issued_at: i64| {
+            let claims = TicketClaims {
+                version: TICKET_VERSION,
+                ticket_id: uuid::Uuid::from_u128(id),
+                account_id: acc,
+                session_id: SessionId::from_u128(id),
+                match_id: m,
+                server_id: ServerId(server_id),
+                team,
+                ranked: true,
+                game_protocol: ps_types::ProtocolVersion { major: 2, minor: 0 },
+                issued_at,
+                expires_at: issued_at + 600_000,
+            };
+            let signature = key.sign(&claims.signing_payload()).to_bytes().to_vec();
+            serde_json::to_string(&SignedTicket {
+                claims,
+                key_id: "k1".into(),
+                signature,
+            })
+            .unwrap()
+        };
+        let auth = |conn, t: String| ServerEvent::Message {
+            conn_id: conn,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Authenticate(t)),
+        };
+        let connect = |conn: u32| ServerEvent::Connected {
+            addr: format!("203.0.113.7:{}", 5000 + conn).parse().unwrap(),
+            conn_id: conn,
+        };
+        let mut out = Vec::new();
+        // A casual player is there before the allocation: excluded by it.
+        s.handle_events(
+            vec![connect(1), join_msg(&s, 1, proto::GAME_PROTOCOL)],
+            0.0,
+            &mut out,
+        );
+        s.set_allocation(
+            Some(Allocation {
+                match_id: mid,
+                mode: "competitive".into(),
+                ranked: true,
+                map: "ps_citadel".into(),
+                roster: vec![
+                    RosterEntry {
+                        account_id: a,
+                        team: T::Attack,
+                    },
+                    RosterEntry {
+                        account_id: b,
+                        team: T::Defense,
+                    },
+                ],
+                start_before: now + 300_000,
+            }),
+            1.0,
+            &mut out,
+        );
+        assert!(!s.clients.contains_key(&1));
+        assert!(s.status().core_match == Some(mid) && !s.status().core_started);
+        // The same allocation again changes nothing.
+        let before = s.sim.tick;
+        s.set_allocation(s.hosting.as_ref().map(|h| h.alloc.clone()), 1.5, &mut out);
+        assert_eq!(s.sim.tick, before);
+
+        // Roster players with tickets for this match, on their side.
+        let events = vec![
+            connect(2),
+            join_msg(&s, 2, proto::GAME_PROTOCOL),
+            auth(2, ticket(10, a, mid, T::Attack, now - 5_000)),
+            connect(3),
+            join_msg(&s, 3, proto::GAME_PROTOCOL),
+            auth(3, ticket(11, b, mid, T::Defense, now - 5_000)),
+            // Wrong match, wrong team, not on the roster: refused.
+            connect(4),
+            join_msg(&s, 4, proto::GAME_PROTOCOL),
+            auth(4, ticket(12, stranger, mid, T::Attack, now - 5_000)),
+            connect(5),
+            join_msg(&s, 5, proto::GAME_PROTOCOL),
+            auth(5, ticket(13, a, other_mid, T::Attack, now - 4_000)),
+        ];
+        s.handle_events(events, 2.0, &mut out);
+        assert!(s.clients[&2].verified.is_some() && s.clients[&3].verified.is_some());
+        assert!(s.clients[&4].verified.is_none() && s.clients[&5].verified.is_none());
+        assert!(s.status().core_started);
+        let side =
+            |s: &Server, conn: u32| s.sim.player(s.clients[&conn].player.unwrap()).unwrap().team;
+        assert_eq!((side(&s, 2), side(&s, 3)), (Team::Attack, Team::Defense));
+        // Changing team is refused in an official match.
+        let msg = ServerEvent::Message {
+            conn_id: 2,
+            channel: Channel::Reliable,
+            data: proto::encode(&ClientMsg::Team(Team::Defense)),
+        };
+        s.handle_events(vec![msg], 2.5, &mut out);
+        assert_eq!(side(&s, 2), Team::Attack);
+        // Without a valid ticket after the grace period: excluded.
+        s.tick(2.0 + AUTH_GRACE_TEST, &mut out);
+        assert!(!s.clients.contains_key(&4) && !s.clients.contains_key(&5));
+        assert!(s.clients.contains_key(&2));
+
+        // B drops and comes back with a newer ticket.
+        s.handle_events(
+            vec![ServerEvent::Disconnected {
+                conn_id: 3,
+                reason: "timeout".into(),
+            }],
+            20.0,
+            &mut out,
+        );
+        let events = vec![
+            connect(6),
+            join_msg(&s, 6, proto::GAME_PROTOCOL),
+            auth(6, ticket(14, b, mid, T::Defense, now - 1_000)),
+        ];
+        s.handle_events(events, 21.0, &mut out);
+        assert!(s.clients[&6].verified.is_some());
+        let presence: Vec<(AccountId, Presence)> = s
+            .take_core_out()
+            .into_iter()
+            .filter_map(|o| match o {
+                CoreOut::Presence(p) => Some((p.account_id, p.event)),
+                CoreOut::Result(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            presence,
+            vec![(b, Presence::Disconnected), (b, Presence::Reconnected)]
+        );
+
+        // End of the match: one result with the whole roster.
+        s.sim.rules.scores = [13, 7];
+        s.report_result();
+        let out_core = s.take_core_out();
+        let [CoreOut::Result(r)] = out_core.as_slice() else {
+            panic!("one result expected: {out_core:?}")
+        };
+        assert_eq!(
+            (r.match_id, r.rounds_attack, r.rounds_defense),
+            (mid, 13, 7)
+        );
+        assert!(matches!(
+            r.outcome,
+            MatchOutcome::Aborted | MatchOutcome::Winner(_)
+        ));
+        assert_eq!(r.players.len(), 2);
+        assert!(r.players.iter().all(|p| !p.abandoned));
+        assert!(r.started_at < r.ended_at);
+
+        // The Core no longer allocates the match: back to normal.
+        s.set_allocation(None, 30.0, &mut out);
+        assert!(s.status().core_match.is_none());
+    }
+
+    const AUTH_GRACE_TEST: f64 = crate::hosting::AUTH_GRACE + 0.5;
 }
