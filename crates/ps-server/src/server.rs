@@ -52,6 +52,8 @@ struct Client {
     late_cmds: u64,
     /// Rate limit of the training commands.
     training: training::Budget,
+    /// Account proved by a Core ticket on this connection.
+    verified: Option<crate::identity::Verified>,
 }
 
 /// Slot kept for a disconnected player.
@@ -185,10 +187,20 @@ impl Server {
             data_fingerprint: self.data.fingerprint(),
             started_unix: unix,
         };
-        let path = dir.join(format!(
+        // Two matches can start in the same second (map change right after
+        // a start): never overwrite a replay.
+        let mut path = dir.join(format!(
             "{}_{}_{}.psrp",
             unix, self.cfg.map, self.cfg.profile
         ));
+        let mut n = 1;
+        while path.exists() {
+            path = dir.join(format!(
+                "{}_{}_{}-{n}.psrp",
+                unix, self.cfg.map, self.cfg.profile
+            ));
+            n += 1;
+        }
         match File::create(&path)
             .map_err(|e| e.to_string())
             .and_then(|f| Recorder::new(BufWriter::new(f), &header).map_err(|e| e.to_string()))
@@ -283,7 +295,22 @@ impl Server {
             return;
         };
         let tick = self.sim.tick;
-        let res = self.tickets.verify(json, unix_now_ms());
+        let res = self.tickets.verify(json, unix_now_ms()).and_then(|v| {
+            let taken = self.clients.iter().any(|(k, c)| {
+                *k != conn
+                    && c.verified
+                        .as_ref()
+                        .is_some_and(|o| o.account_id == v.account_id)
+            });
+            if taken {
+                Err("compte déjà connecté sur ce serveur".to_string())
+            } else {
+                Ok(v)
+            }
+        });
+        if let (Ok(v), Some(c)) = (&res, self.clients.get_mut(&conn)) {
+            c.verified = Some(v.clone());
+        }
         let (event, notice) = match res {
             Ok(v) => {
                 let who = format!("compte vérifié ({})", v.account_id);
@@ -412,6 +439,7 @@ impl Server {
                             token: 0,
                             late_cmds: 0,
                             training: training::Budget::default(),
+                            verified: None,
                         },
                     );
                 }
@@ -943,6 +971,18 @@ impl Server {
                 c.host
             };
             if let Some(id) = id {
+                // The new replay carries the accounts already proved on this
+                // connection (the ticket is not sent again).
+                let tick = self.sim.tick;
+                if let (Some(v), Some(log)) =
+                    (self.clients[&conn].verified.clone(), &mut self.identity)
+                {
+                    log.push(IdentityEvent::Verified {
+                        tick,
+                        slot: id.0,
+                        who: v,
+                    });
+                }
                 let w = Welcome {
                     you: id.0,
                     server_name: self.cfg.name.clone(),
@@ -1964,35 +2004,53 @@ mod tests {
         s.handle_events(events, 0.0, &mut out);
         assert_eq!((s.stats.tickets, s.stats.tickets_verified), (2, 1));
         let slot = s.clients[&9].player.unwrap().0;
+        // A map change starts a new replay: the proved account follows.
+        s.change_map(None, None);
+        let new_slot = s.clients[&9].player.unwrap().0;
         s.shutdown(0.0, &mut out);
-        let replay = std::fs::read_dir(&dir)
+        let mut replays: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
             .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|x| x == "psrp"))
-            .expect("replay written");
-        let doc: IdentityDoc =
-            serde_json::from_slice(&std::fs::read(sidecar_path(&replay)).unwrap()).unwrap();
+            .filter(|p| p.extension().is_some_and(|x| x == "psrp"))
+            .collect();
+        replays.sort();
+        assert_eq!(replays.len(), 2);
+        let docs: Vec<IdentityDoc> = replays
+            .iter()
+            .map(|r| serde_json::from_slice(&std::fs::read(sidecar_path(r)).unwrap()).unwrap())
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(doc.closed_unix.is_some());
+        let verified_in = |d: &IdentityDoc| -> Vec<(u8, AccountId)> {
+            d.events
+                .iter()
+                .filter_map(|e| match e {
+                    IdentityEvent::Verified { slot, who, .. } => Some((*slot, who.account_id)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let acc = AccountId::from_u128(0xacc);
+        assert!(docs.iter().all(|d| d.closed_unix.is_some()));
+        assert!(docs.iter().any(|d| verified_in(d) == vec![(slot, acc)]));
+        assert!(docs.iter().any(|d| verified_in(d) == vec![(new_slot, acc)]));
+        let doc = docs
+            .iter()
+            .find(|d| {
+                d.events
+                    .iter()
+                    .any(|e| matches!(e, IdentityEvent::Rejected { .. }))
+            })
+            .expect("first replay");
         assert_eq!(doc.server_id, Some(server_id));
         assert!(
             doc.events.iter().any(
                 |e| matches!(e, IdentityEvent::Join { slot: s, bot: false, .. } if *s == slot)
             )
         );
-        let verified: Vec<_> = doc
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                IdentityEvent::Verified { slot, who, .. } => Some((*slot, who.account_id)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(verified, vec![(slot, AccountId::from_u128(0xacc))]);
         assert!(doc.events.iter().any(|e| matches!(
             e,
-            IdentityEvent::Rejected { reason, .. } if reason == "ticket déjà utilisé"
+            IdentityEvent::Rejected { reason, .. } if reason == "compte déjà connecté sur ce serveur"
         )));
     }
 }

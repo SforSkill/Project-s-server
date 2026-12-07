@@ -19,7 +19,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use ps_core_protocol::ids::{AccountId, ServerId, SessionId};
 use ps_core_protocol::ticket::SignedTicket;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Version of the `.identity.json` document.
@@ -70,12 +70,13 @@ pub struct Verified {
     pub ranked: bool,
 }
 
-/// Checks tickets. Each ticket id is accepted once per server process
-/// (a copied ticket cannot open a second slot).
+/// Checks tickets: key, signature, version, server and validity window.
+/// A ticket may be presented again within its validity (reconnection); the
+/// server refuses an account already verified on another connection, so a
+/// copied ticket cannot open a second slot.
 pub struct TicketVerifier {
     server_id: Option<ServerId>,
     keys: BTreeMap<String, VerifyingKey>,
-    used: HashSet<uuid::Uuid>,
 }
 
 impl TicketVerifier {
@@ -88,7 +89,6 @@ impl TicketVerifier {
         Ok(Self {
             server_id: cfg.server_id.map(ServerId),
             keys,
-            used: HashSet::new(),
         })
     }
 
@@ -97,7 +97,7 @@ impl TicketVerifier {
     }
 
     /// Verifies the JSON of a `SignedTicket` at `now_ms` (Unix milliseconds).
-    pub fn verify(&mut self, json: &str, now_ms: i64) -> Result<Verified, String> {
+    pub fn verify(&self, json: &str, now_ms: i64) -> Result<Verified, String> {
         let Some(server) = self.server_id else {
             return Err("serveur sans [core] : tickets non vérifiables".into());
         };
@@ -119,9 +119,6 @@ impl TicketVerifier {
         t.claims
             .validate(server, now_ms)
             .map_err(|e| format!("ticket refusé : {e:?}"))?;
-        if !self.used.insert(t.claims.ticket_id) {
-            return Err("ticket déjà utilisé".into());
-        }
         Ok(Verified {
             account_id: t.claims.account_id,
             session_id: t.claims.session_id,
@@ -269,17 +266,17 @@ mod tests {
     }
 
     #[test]
-    fn valid_ticket_is_accepted_once() {
-        let mut v = TicketVerifier::new(&cfg()).unwrap();
+    fn valid_ticket_is_accepted() {
+        let v = TicketVerifier::new(&cfg()).unwrap();
         let t = ticket(1, SERVER, 1_000_000, &key());
         let ok = v.verify(&t, 1_000_500).unwrap();
         assert_eq!(ok.account_id, AccountId::from_u128(42));
-        assert_eq!(v.verify(&t, 1_000_600).unwrap_err(), "ticket déjà utilisé");
+        assert_eq!(ok.key_id, "k1");
     }
 
     #[test]
     fn forged_expired_and_foreign_tickets_are_refused() {
-        let mut v = TicketVerifier::new(&cfg()).unwrap();
+        let v = TicketVerifier::new(&cfg()).unwrap();
         let other = SigningKey::from_bytes(&[9u8; 32]);
         assert_eq!(
             v.verify(&ticket(2, SERVER, 1_000_000, &other), 1_000_500)
@@ -305,7 +302,7 @@ mod tests {
 
     #[test]
     fn no_core_section_verifies_nothing() {
-        let mut v = TicketVerifier::new(&CoreConfig::default()).unwrap();
+        let v = TicketVerifier::new(&CoreConfig::default()).unwrap();
         assert!(!v.enabled());
         assert!(v.verify(&ticket(1, SERVER, 0, &key()), 0).is_err());
         let bad = CoreConfig {
