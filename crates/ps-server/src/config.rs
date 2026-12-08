@@ -65,6 +65,9 @@ pub enum SessionLaunch {
     },
     /// Play a scenario (JSON, `ps_sim_net::scenario`).
     Scenario { file: PathBuf },
+    /// Watch `replay` from `tick` in the game: every recorded player plays
+    /// back, clients join as spectators.
+    Playback { replay: PathBuf, tick: u32 },
 }
 
 impl Default for ServerConfig {
@@ -148,6 +151,18 @@ impl ServerConfig {
             }
             "map" => self.map = value.into(),
             "replay-signing-key" => self.replay_signing_key = Some(value.into()),
+            "playback" => {
+                self.session = Some(SessionLaunch::Playback {
+                    replay: value.into(),
+                    tick: 0,
+                });
+            }
+            "playback-tick" => {
+                let Some(SessionLaunch::Playback { tick, .. }) = &mut self.session else {
+                    return Err("--playback-tick : donner d'abord --playback FICHIER".into());
+                };
+                *tick = num(value)? as u32;
+            }
             "scenario" => {
                 self.session = Some(SessionLaunch::Scenario { file: value.into() });
             }

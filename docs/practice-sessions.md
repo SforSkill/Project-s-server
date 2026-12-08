@@ -19,6 +19,14 @@ Les autres humains enregistrés :
 
 Le replay de la session commence par les trames du parent jusqu'au tick de reprise, puis enregistre la suite. Il se relit seul (`play`).
 
+## Relecture dans le jeu
+
+```
+projet-s-server --playback match.psrp [--playback-tick N]
+```
+
+Tous les joueurs enregistrés rejouent leur match. Les clients rejoignent en spectateurs (caméra libre du client). Pour reprendre la main à un instant, le client relance son serveur local en mode reprise sur le même fichier et au tick courant.
+
 ## Scénarios
 
 ```
@@ -45,4 +53,5 @@ Un scénario (`ps_sim_net::scenario::Scenario`, JSON v1) est produit par le Scen
 `crates/ps-server/src/server.rs` :
 - `match_replays_hash_the_native_state_and_are_signed` ;
 - `retry_session_gives_the_recorded_slot_to_the_joining_client` ;
+- `playback_session_replays_the_match_to_spectators` ;
 - `scenario_session_ends_with_an_attempt`.

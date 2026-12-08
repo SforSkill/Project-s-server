@@ -108,6 +108,10 @@ enum Session {
         driver: Box<Driver>,
         claimed: bool,
     },
+    /// Every recorded player plays back; clients watch as spectators.
+    Playback {
+        feed: Feed,
+    },
 }
 
 fn load_signer(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey, String> {
@@ -260,6 +264,21 @@ impl Server {
                     slot: *slot,
                     claimed: false,
                 });
+            }
+            SessionLaunch::Playback { replay, tick } => {
+                let bytes =
+                    std::fs::read(replay).map_err(|e| format!("{}: {e}", replay.display()))?;
+                let tl = Timeline::load(self.data.clone(), &bytes, 1280)?;
+                let cursor = tl.at((*tick).min(tl.end()))?;
+                self.cfg.map = tl.header.map.clone();
+                self.cfg.profile = tl.header.profile.clone();
+                self.sim = cursor.sim;
+                let feed = Feed::playback(&tl, *tick);
+                self.note(format!(
+                    "relecture de {} à partir du tick {tick}",
+                    replay.display()
+                ));
+                self.session = Some(Session::Playback { feed });
             }
             SessionLaunch::Scenario { file } => {
                 let text = std::fs::read_to_string(file)
@@ -783,6 +802,17 @@ impl Server {
                 let token = random_u64();
                 if player.is_none() {
                     player = self.session_claim();
+                }
+                if player.is_none() && matches!(self.session, Some(Session::Playback { .. })) {
+                    player = self
+                        .input(SimInput::Join {
+                            slot: u8::MAX,
+                            name: name.clone(),
+                            bot: false,
+                            team: Some(Team::Spectator),
+                        })
+                        .ok()
+                        .flatten();
                 }
                 if player.is_none() {
                     // Make room by removing a bot when teams are full.
@@ -1352,6 +1382,12 @@ impl Server {
                     let _ = self.input(i);
                 }
                 self.session = Some(Session::Scenario { driver, claimed });
+            }
+            Some(Session::Playback { mut feed }) => {
+                // Spectators' commands are kept (free camera); the recording
+                // drives everyone else.
+                feed.before_step(&mut self.sim, &mut cmds);
+                self.session = Some(Session::Playback { feed });
             }
             None => {}
         }
@@ -2226,6 +2262,7 @@ mod tests {
         });
         let mut s = Server::new(cfg, data()).unwrap();
         assert_eq!(s.sim.tick, 2000);
+        assert_eq!(s.cfg.map, "ps_citadel");
         assert_eq!(s.cfg.profile, "competitive");
         let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
         let mut out = Vec::new();
@@ -2263,6 +2300,42 @@ mod tests {
         assert!(summary.state_checks > 15);
         assert_eq!(summary.first_state_mismatch, None);
         assert!(!crate::identity::sidecar_path(&path).exists());
+    }
+
+    #[test]
+    fn playback_session_replays_the_match_to_spectators() {
+        let dir = tmp("playback");
+        let parent = recorded_match(&dir, 1800);
+        let t = Timeline::load(data(), &std::fs::read(&parent).unwrap(), 512).unwrap();
+        let mut cfg = ServerConfig::from_toml("listen_host = true\n").unwrap();
+        cfg.session = Some(SessionLaunch::Playback {
+            replay: parent,
+            tick: 1000,
+        });
+        let mut s = Server::new(cfg, data()).unwrap();
+        let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let mut out = Vec::new();
+        s.handle_events(
+            vec![
+                ServerEvent::Connected { addr, conn_id: 9 },
+                join_msg(&s, 9, proto::GAME_PROTOCOL),
+            ],
+            0.0,
+            &mut out,
+        );
+        let me = s.clients[&9].player.unwrap();
+        assert_eq!(s.sim.player(me).unwrap().team, Team::Spectator);
+        run(&mut s, 300);
+        // The recorded players are where they were in the match.
+        let rec = t.at(1300).unwrap();
+        for p in rec.sim.iter_players() {
+            assert_eq!(
+                s.sim.player(p.id).unwrap().mv.origin,
+                p.mv.origin,
+                "slot {}",
+                p.id.0
+            );
+        }
     }
 
     #[test]
