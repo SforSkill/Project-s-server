@@ -16,13 +16,13 @@ ps-visibility = { path = "crates/ps-visibility" }
 ps-transport = { git = "https://github.com/SforSkill/Project-s-netcode", tag = "v0.1.0" }
 ps-core-protocol = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.1.1" }
 ps-types = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.1.1" }
-ps-sim-core = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-physics = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-hitreg = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-weapons = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-rules = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-sim = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-sim-net = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
+ps-sim-core = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-physics = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-hitreg = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-weapons = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-rules = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-sim = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
+ps-sim-net = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "56d68c908a8c222cf2af455b8b2f64436819a1cd" }
 
 glam = { version = "0.33", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
