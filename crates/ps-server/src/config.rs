@@ -42,6 +42,29 @@ pub struct ServerConfig {
     /// `[core]`: server id and Core public keys, to verify connection
     /// tickets (see [`crate::identity`]).
     pub core: crate::identity::CoreConfig,
+    /// Ed25519 seed (32 bytes, hexadecimal) in this file signs the SHA-256 of
+    /// every replay (trailer of the PSRP v2 container). Keep it out of any
+    /// repository; the matching public key goes to the ingestion's
+    /// `official_servers`.
+    pub replay_signing_key: Option<PathBuf>,
+    /// Practice session instead of a match (local server): Replay & Retry
+    /// from a replay, or a training scenario. Never counted as a match.
+    pub session: Option<SessionLaunch>,
+}
+
+/// A practice session the server starts with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SessionLaunch {
+    /// Take back control of `slot` at `tick` of `replay`.
+    Retry {
+        replay: PathBuf,
+        tick: u32,
+        slot: u8,
+        /// `recorded` (ghosts), `reactive` (bots).
+        opponents: String,
+    },
+    /// Play a scenario (JSON, `ps_sim_net::scenario`).
+    Scenario { file: PathBuf },
 }
 
 impl Default for ServerConfig {
@@ -67,6 +90,8 @@ impl Default for ServerConfig {
             listen_host: false,
             seed: None,
             core: Default::default(),
+            replay_signing_key: None,
+            session: None,
         }
     }
 }
@@ -91,6 +116,11 @@ impl ServerConfig {
             b.validate()?;
         }
         self.core.validate()?;
+        if let Some(SessionLaunch::Retry { opponents, .. }) = &self.session
+            && !matches!(opponents.as_str(), "recorded" | "reactive")
+        {
+            return Err("adversaires d'une reprise : recorded ou reactive".into());
+        }
         Ok(())
     }
 
@@ -117,6 +147,35 @@ impl ServerConfig {
                 }
             }
             "map" => self.map = value.into(),
+            "replay-signing-key" => self.replay_signing_key = Some(value.into()),
+            "scenario" => {
+                self.session = Some(SessionLaunch::Scenario { file: value.into() });
+            }
+            // `--retry FILE --retry-tick N --retry-slot S [--retry-opponents reactive]`
+            "retry" => {
+                self.session = Some(SessionLaunch::Retry {
+                    replay: value.into(),
+                    tick: 0,
+                    slot: 0,
+                    opponents: "recorded".into(),
+                });
+            }
+            "retry-tick" | "retry-slot" | "retry-opponents" => {
+                let Some(SessionLaunch::Retry {
+                    tick,
+                    slot,
+                    opponents,
+                    ..
+                }) = &mut self.session
+                else {
+                    return Err(format!("--{key} : donner d'abord --retry FICHIER"));
+                };
+                match key {
+                    "retry-tick" => *tick = num(value)? as u32,
+                    "retry-slot" => *slot = num(value)? as u8,
+                    _ => *opponents = value.into(),
+                }
+            }
             "profile" | "mode" => self.profile = value.into(),
             "tick" | "tickrate" => self.tick_rate = num(value)? as u32,
             "snapshot-divider" => self.snapshot_divider = num(value)? as u32,

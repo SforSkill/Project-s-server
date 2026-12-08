@@ -29,9 +29,11 @@
 4. **L'API d'administration est en HTTP sans TLS.** Il faut la garder sur la
    boucle locale ou un réseau privé, ou la placer derrière un proxy TLS.
 5. **Les exécutables ne sont pas signés** (SmartScreen sous Windows).
-6. **Les replays ne sont pas signés** : un fichier modifié est rejoué tel quel.
-   Seule l'intégrité de chaque trame est vérifiée (FNV-1a, contre la corruption,
-   pas contre la falsification).
+6. **Signature des replays facultative** : avec `replay_signing_key`, le
+   serveur signe en Ed25519 le SHA-256 de chaque replay (trailer du conteneur
+   PSRP v2). Sans clé, un fichier modifié reste détecté par le SHA-256 du
+   trailer, mais il peut être réécrit en entier par un tiers. La vérification
+   côté ingestion (clé publique dans `official_servers`) reste à brancher.
 
 ## Signaler un problème
 
