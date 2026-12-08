@@ -1,5 +1,8 @@
-//! Training console commands (`setpos`, `setang`, `setstance`, `getpos`)
-//! received as `ClientMsg::Training` (game protocol 2).
+//! Training console commands received as `ClientMsg::Training` (game
+//! protocol 2): `setpos`, `setang`, `setstance`, `getpos`, and since phase 4
+//! `getpos_exact`, `getang`, `lookat`, `getlookat`, `getstate`,
+//! `setvelocity`, `give`, `reset_round`, `reset_position`. The `lineup_*`
+//! commands are the client's: it turns them into these lines.
 //!
 //! The simulation owns the rules of the placement (`ps_sim::training`:
 //! training mode only, human and alive, inside the map, hull not in a wall).
@@ -8,7 +11,8 @@
 //! may send them, how long a line may be and how much of a refusal is echoed
 //! back. Rules: `docs/training-commands.md`.
 
-use ps_sim::training::{Teleport, TrainingCmd};
+use ps_sim::training::{Teleport, TrainingCmd, TrainingOp};
+use ps_sim_core::Vec3;
 use ps_sim_net::proto::TRAINING_LINE_MAX;
 
 /// Commands accepted at once: a pasted `getpos` block is three lines.
@@ -58,6 +62,16 @@ pub enum Action {
     Place(Teleport),
     /// `getpos`: the command block of the current placement.
     Report(String),
+    /// A read-only command the simulation answers (`getpos_exact`,
+    /// `getang`, `getlookat`, `getstate`).
+    Query(TrainingCmd),
+    /// `lookat`: aim at a point from the engine's eye.
+    LookAt(Vec3),
+    /// A recorded change besides the placement (`setvelocity`, `give`,
+    /// `reset_round`).
+    Op(TrainingOp),
+    /// `reset_position`: back to the last placement this client asked for.
+    ResetPosition,
 }
 
 /// Reads one line for a player currently at `current`. Too long lines are
@@ -70,7 +84,18 @@ pub fn plan(line: &str, current: Teleport) -> Result<Action, String> {
     }
     Ok(match TrainingCmd::parse(line)? {
         TrainingCmd::GetPos => Action::Report(current.console()),
-        cmd => Action::Place(current.with(cmd)),
+        cmd @ (TrainingCmd::GetPosExact
+        | TrainingCmd::GetAng
+        | TrainingCmd::GetLookAt
+        | TrainingCmd::GetState) => Action::Query(cmd),
+        TrainingCmd::LookAt(p) => Action::LookAt(p),
+        TrainingCmd::SetVelocity(v) => Action::Op(TrainingOp::SetVelocity(v)),
+        TrainingCmd::Give(w) => Action::Op(TrainingOp::Give(w)),
+        TrainingCmd::ResetRound => Action::Op(TrainingOp::ResetRound),
+        TrainingCmd::ResetPosition => Action::ResetPosition,
+        cmd @ (TrainingCmd::SetPos(_) | TrainingCmd::SetAng(_) | TrainingCmd::SetStance { .. }) => {
+            Action::Place(current.with(cmd))
+        }
     })
 }
 
@@ -149,6 +174,32 @@ mod tests {
         assert!(plan("setpos 1 2", here()).is_err());
         assert!(plan("setpos NaN 0 0", here()).is_err());
         assert!(plan("noclip", here()).is_err());
+        assert_eq!(
+            plan("getpos_exact", here()),
+            Ok(Action::Query(TrainingCmd::GetPosExact))
+        );
+        assert_eq!(
+            plan("lookat 1 2 3", here()),
+            Ok(Action::LookAt(Vec3::new(1.0, 2.0, 3.0)))
+        );
+        assert_eq!(
+            plan("give smoke", here()),
+            Ok(Action::Op(TrainingOp::Give("smoke".into())))
+        );
+        assert_eq!(
+            plan("setvelocity 0 250 0", here()),
+            Ok(Action::Op(TrainingOp::SetVelocity(Vec3::new(
+                0.0, 250.0, 0.0
+            ))))
+        );
+        assert_eq!(
+            plan("reset_round", here()),
+            Ok(Action::Op(TrainingOp::ResetRound))
+        );
+        assert_eq!(plan("reset_position", here()), Ok(Action::ResetPosition));
+        // No arbitrary command: anything else is refused by the parser.
+        assert!(plan("give smoke; rcon_password x", here()).is_err());
+        assert!(plan("exec autoexec", here()).is_err());
         let long = format!("setpos 1 2 3{}", " ".repeat(TRAINING_LINE_MAX));
         assert!(plan(&long, here()).unwrap_err().contains("trop longue"));
     }

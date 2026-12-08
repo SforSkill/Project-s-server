@@ -74,6 +74,9 @@ pub struct Server {
     pub sim: Sim,
     endpoint: ServerEndpoint,
     clients: HashMap<u32, Client>,
+    /// Last placement each player asked for (`reset_position`), by slot;
+    /// forgotten when the slot is freed.
+    training_homes: HashMap<u8, ps_sim::training::Teleport>,
     reserved: Vec<Reserved>,
     recorder: Option<Recorder<BufWriter<File>>>,
     /// Verified identities of the current replay (`<replay>.identity.json`).
@@ -178,6 +181,7 @@ impl Server {
             sim,
             endpoint,
             clients: HashMap::new(),
+            training_homes: HashMap::new(),
             reserved: Vec::new(),
             recorder: None,
             identity: None,
@@ -466,6 +470,9 @@ impl Server {
     /// Applies an input to the sim and records it.
     fn input(&mut self, i: SimInput) -> Result<Option<PlayerId>, String> {
         let r = apply(&mut self.sim, &i);
+        if let (SimInput::Leave { slot }, Ok(_)) = (&i, &r) {
+            self.training_homes.remove(slot);
+        }
         if r.is_ok()
             && let Some(rec) = &mut self.recorder
         {
@@ -1015,6 +1022,8 @@ impl Server {
     /// recorded (only then: a refused input must never reach the replay);
     /// the answer is the placement as the simulation normalized it.
     pub fn training_line(&mut self, id: PlayerId, line: &str) -> Result<ServerMsg, String> {
+        // Never in a competitive match: the simulation refuses too, this is
+        // the first gate.
         if self.sim.mode() != Mode::Training {
             return Err("commande réservée aux sessions d'entraînement".into());
         }
@@ -1022,18 +1031,39 @@ impl Server {
             .sim
             .training_placement(id)
             .ok_or("commande impossible : joueur mort")?;
-        match training::plan(line, current)? {
-            Action::Report(block) => Ok(ServerMsg::Notice(block)),
-            Action::Place(to) => {
-                self.input(SimInput::Teleport { slot: id.0, to })?;
+        let to = match training::plan(line, current)? {
+            Action::Report(block) => return Ok(ServerMsg::Notice(block)),
+            Action::Query(cmd) => {
+                return self
+                    .sim
+                    .training_report(id, &cmd)
+                    .map(ServerMsg::Notice)
+                    .ok_or_else(|| "commande impossible : joueur mort".into());
+            }
+            Action::Op(op) => {
+                self.input(SimInput::Training { slot: id.0, op })?;
                 tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
                 let placed = self
                     .sim
                     .training_placement(id)
                     .ok_or("commande impossible : joueur mort")?;
-                Ok(ServerMsg::Placement(placed))
+                return Ok(ServerMsg::Placement(placed));
             }
-        }
+            Action::LookAt(p) => current.look_at(p, &self.data.movement)?,
+            Action::ResetPosition => *self
+                .training_homes
+                .get(&id.0)
+                .ok_or("aucune position enregistrée (setpos ou lineup_load d'abord)")?,
+            Action::Place(to) => to,
+        };
+        self.input(SimInput::Teleport { slot: id.0, to })?;
+        tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
+        let placed = self
+            .sim
+            .training_placement(id)
+            .ok_or("commande impossible : joueur mort")?;
+        self.training_homes.insert(id.0, placed);
+        Ok(ServerMsg::Placement(placed))
     }
 
     /// Host / admin commands. Returns a human-readable result.
@@ -2438,6 +2468,16 @@ mod tests {
         let e = s.training_line(id, "setpos 0 0 0").unwrap_err();
         assert!(e.contains("entraînement"), "{e}");
         assert!(s.training_line(id, "getpos").is_err());
+        // Privileged commands are blocked by the server in a match.
+        for line in [
+            "give smoke",
+            "setvelocity 0 300 0",
+            "reset_round",
+            "lookat 0 0 0",
+            "getpos_exact",
+        ] {
+            assert!(s.training_line(id, line).is_err(), "{line}");
+        }
     }
 
     #[test]
@@ -2470,6 +2510,47 @@ mod tests {
             panic!("setang")
         };
         assert_eq!(p.view, ViewAngles::new(10.0, 400.0).normalized());
+        run(&mut s, 4);
+
+        // Phase 4 commands. Queries answer without changing anything.
+        let Ok(ServerMsg::Notice(exact)) = s.training_line(id, "getpos_exact") else {
+            panic!("getpos_exact")
+        };
+        assert!(exact.contains("caméra"), "{exact}");
+        for q in ["getang", "getlookat", "getstate"] {
+            assert!(
+                matches!(s.training_line(id, q), Ok(ServerMsg::Notice(_))),
+                "{q}"
+            );
+        }
+        // lookat: the view points from the engine's eye to the point.
+        let eye = s.sim.training_placement(id).unwrap().eye(&s.data.movement);
+        let aim = eye + Vec3::new(100.0, 0.0, 0.0);
+        let Ok(ServerMsg::Placement(l)) =
+            s.training_line(id, &format!("lookat {} {} {}", aim.x, aim.y, aim.z))
+        else {
+            panic!("lookat")
+        };
+        assert!(l.view.pitch.abs() < 1e-3, "{:?}", l.view);
+        // reset_position: back to the last placement asked for (lookat's).
+        assert!(matches!(
+            s.training_line(id, "give smoke"),
+            Ok(ServerMsg::Placement(_))
+        ));
+        assert!(s.training_line(id, "give rcon").is_err());
+        assert!(matches!(
+            s.training_line(id, "setvelocity 0 200 0"),
+            Ok(ServerMsg::Placement(_))
+        ));
+        run(&mut s, 32);
+        let Ok(ServerMsg::Placement(back)) = s.training_line(id, "reset_position") else {
+            panic!("reset_position")
+        };
+        assert_eq!(back, l);
+        assert!(matches!(
+            s.training_line(id, "reset_round"),
+            Ok(ServerMsg::Placement(_))
+        ));
         run(&mut s, 4);
 
         // Refused: nothing changes, nothing is recorded.
