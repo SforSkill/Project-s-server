@@ -14,8 +14,10 @@ path = "src/main.rs"
 required-features = ["admin"]
 
 [features]
-default = ["admin"]
+default = ["admin", "core-link"]
 # HTTP admin API and Prometheus metrics (dedicated server only).
+# Link to the Core (heartbeat, allocation, presence, result).
+core-link = ["dep:ureq"]
 admin = ["dep:axum", "dep:tokio", "dep:prometheus-client", "dep:ctrlc", "dep:tracing-subscriber"]
 
 [dependencies]
@@ -44,6 +46,7 @@ prometheus-client = { workspace = true, optional = true }
 serde_json.workspace = true
 ctrlc = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
 
 [lints]
 workspace = true

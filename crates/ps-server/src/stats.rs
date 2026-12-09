@@ -76,6 +76,10 @@ pub struct Status {
     /// (name, team, kills, deaths, bot)
     pub players: Vec<(String, String, u32, u32, bool)>,
     pub stats: ServerStats,
+    /// Official match allocated by the Core, and whether it started (a
+    /// roster player proved their account).
+    pub core_match: Option<ps_core_protocol::ids::MatchId>,
+    pub core_started: bool,
     /// Identity of the server for the Core (`[core] server_id`), if configured.
     pub server_id: Option<uuid::Uuid>,
     pub max_players: u32,
@@ -137,6 +141,8 @@ mod tests {
                 tick_p99: 0.0012,
                 ..Default::default()
             },
+            core_match: None,
+            core_started: false,
             server_id: None,
             max_players: 10,
             game_protocol: 2,

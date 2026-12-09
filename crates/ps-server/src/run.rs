@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// Requests from outside the simulation thread (admin API, console).
 pub enum Control {
     Command(String, Sender<String>),
+    /// The Core's allocation, from the last heartbeat reply.
+    Allocation(Option<ps_core_protocol::heartbeat::Allocation>),
 }
 
 pub struct ServerHandle {
@@ -22,6 +24,7 @@ pub struct ServerHandle {
     pub status: Arc<Mutex<Option<Status>>>,
     pub control: Sender<Control>,
     thread: Option<JoinHandle<()>>,
+    core_link: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -34,6 +37,9 @@ impl ServerHandle {
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.core_link.take() {
             let _ = t.join();
         }
     }
@@ -49,6 +55,9 @@ impl Drop for ServerHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        if let Some(t) = self.core_link.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -56,16 +65,35 @@ impl Drop for ServerHandle {
 pub fn start(cfg: ServerConfig, data: Arc<GameData>) -> Result<ServerHandle, String> {
     let socket = UdpSocket::bind(&cfg.bind).map_err(|e| format!("UDP {} : {e}", cfg.bind))?;
     let addr = socket.local_addr().map_err(|e| e.to_string())?;
+    let link_cfg = link_config(&cfg)?;
     let server = Server::new(cfg, data)?;
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(Mutex::new(Some(server.status())));
     let (ctl_tx, ctl_rx) = mpsc::channel();
+    let (core_tx, core_rx) = mpsc::channel();
+    #[cfg(feature = "core-link")]
+    let core_link = match link_cfg {
+        Some(l) => Some(crate::core_link::spawn(
+            l,
+            status.clone(),
+            ctl_tx.clone(),
+            core_rx,
+            stop.clone(),
+        )?),
+        None => None,
+    };
+    #[cfg(not(feature = "core-link"))]
+    let core_link = {
+        let _ = (link_cfg, core_rx);
+        None
+    };
+    let core_tx = core_link.is_some().then_some(core_tx);
     let thread = {
         let stop = stop.clone();
         let status = status.clone();
         std::thread::Builder::new()
             .name("projet-s-sim".into())
-            .spawn(move || sim_loop(server, socket, stop, status, ctl_rx))
+            .spawn(move || sim_loop(server, socket, stop, status, ctl_rx, core_tx))
             .map_err(|e| e.to_string())?
     };
     Ok(ServerHandle {
@@ -74,7 +102,43 @@ pub fn start(cfg: ServerConfig, data: Arc<GameData>) -> Result<ServerHandle, Str
         status,
         control: ctl_tx,
         thread: Some(thread),
+        core_link,
     })
+}
+
+#[cfg(feature = "core-link")]
+type LinkConfig = crate::core_link::LinkConfig;
+#[cfg(not(feature = "core-link"))]
+type LinkConfig = ();
+
+/// `[core] url` set: the secret is read now, so a missing file stops the
+/// start with a clear message.
+fn link_config(cfg: &ServerConfig) -> Result<Option<LinkConfig>, String> {
+    let (Some(url), Some(file)) = (&cfg.core.url, &cfg.core.secret_file) else {
+        return Ok(None);
+    };
+    #[cfg(feature = "core-link")]
+    {
+        let secret = std::fs::read_to_string(file)
+            .map_err(|e| format!("[core] secret_file {} : {e}", file.display()))?
+            .trim()
+            .to_string();
+        if secret.is_empty() {
+            return Err(format!("[core] secret_file {} est vide", file.display()));
+        }
+        Ok(Some(crate::core_link::LinkConfig {
+            url: url.trim_end_matches('/').to_string(),
+            server_id: cfg.core.server_id.ok_or("[core] server_id manquant")?,
+            secret,
+            content_version: cfg.core.content_version.clone().unwrap_or_default(),
+            max_players: cfg.max_clients as u32,
+        }))
+    }
+    #[cfg(not(feature = "core-link"))]
+    {
+        let _ = (url, file);
+        Err("[core] url : serveur compilé sans la fonction core-link".into())
+    }
 }
 
 /// Local listen server for the client (loopback only, random port).
@@ -91,6 +155,7 @@ fn sim_loop(
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Option<Status>>>,
     control: Receiver<Control>,
+    core_tx: Option<Sender<crate::hosting::CoreOut>>,
 ) {
     let epoch = Instant::now();
     let (tx, rx) = mpsc::channel::<(SocketAddr, Vec<u8>, f64)>();
@@ -171,9 +236,16 @@ fn sim_loop(
                     let r = server.command(&line);
                     let _ = reply.send(r);
                 }
+                Control::Allocation(a) => server.set_allocation(a, now, &mut out),
             }
         }
         server.tick(now, &mut out);
+        let reports = server.take_core_out();
+        if let Some(tx) = &core_tx {
+            for r in reports {
+                let _ = tx.send(r);
+            }
+        }
         for (to, p) in out.drain(..) {
             let _ = socket.send_to(&p, to);
         }

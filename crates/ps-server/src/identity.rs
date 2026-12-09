@@ -34,6 +34,16 @@ pub struct CoreConfig {
     pub server_id: Option<uuid::Uuid>,
     /// Core public keys (Ed25519, 32 bytes in hexadecimal) by `key_id`.
     pub public_keys: BTreeMap<String, String>,
+    /// Core API (`http://host:port`), reached from a private network: the
+    /// server sends its heartbeat there and learns the match to host. Off
+    /// when absent (community server).
+    pub url: Option<String>,
+    /// File holding the server secret given by `POST /v1/admin/servers`
+    /// (mode 0600). Never in `server.toml`.
+    pub secret_file: Option<PathBuf>,
+    /// Content version installed with this server (e.g. `v0.6.1`), compared
+    /// by the Core with the one official matches need.
+    pub content_version: Option<String>,
 }
 
 impl CoreConfig {
@@ -43,6 +53,20 @@ impl CoreConfig {
         }
         if !self.public_keys.is_empty() && self.server_id.is_none() {
             return Err("[core] server_id est requis avec public_keys".into());
+        }
+        if let Some(url) = &self.url {
+            if !url.starts_with("http://") {
+                return Err("[core] url : http://hôte:port sur le réseau privé attendu (le lien n'embarque pas TLS)".into());
+            }
+            if self.public_keys.is_empty()
+                || self.secret_file.is_none()
+                || self.content_version.is_none()
+            {
+                return Err(
+                    "[core] url exige server_id, public_keys, secret_file et content_version"
+                        .into(),
+                );
+            }
         }
         Ok(())
     }
@@ -68,12 +92,21 @@ pub struct Verified {
     pub ticket_id: uuid::Uuid,
     pub key_id: String,
     pub ranked: bool,
+    /// Issue time of the ticket (Unix ms): of two tickets for one account,
+    /// only the newest is honoured (reconnection, replay of a copy).
+    #[serde(default)]
+    pub issued_at: i64,
+    /// Match the ticket opens (nil for a ticket outside matchmaking).
+    #[serde(default)]
+    pub match_id: uuid::Uuid,
+    /// Starting team of the account in that match.
+    #[serde(default)]
+    pub team: Option<ps_types::Team>,
 }
 
 /// Checks tickets: key, signature, version, server and validity window.
-/// A ticket may be presented again within its validity (reconnection); the
-/// server refuses an account already verified on another connection, so a
-/// copied ticket cannot open a second slot.
+/// Which ticket wins for an account is decided by `Server::authenticate`:
+/// only the newest one issued by the Core (`issued_at`) is honoured.
 pub struct TicketVerifier {
     server_id: Option<ServerId>,
     keys: BTreeMap<String, VerifyingKey>,
@@ -125,6 +158,9 @@ impl TicketVerifier {
             ticket_id: t.claims.ticket_id,
             key_id: t.key_id,
             ranked: t.claims.ranked,
+            issued_at: t.claims.issued_at,
+            match_id: t.claims.match_id.0,
+            team: Some(t.claims.team),
         })
     }
 }
@@ -239,6 +275,7 @@ mod tests {
         CoreConfig {
             server_id: Some(uuid::Uuid::from_u128(SERVER)),
             public_keys,
+            ..Default::default()
         }
     }
 
@@ -308,6 +345,7 @@ mod tests {
         let bad = CoreConfig {
             server_id: None,
             public_keys: cfg().public_keys,
+            ..Default::default()
         };
         assert!(bad.validate().is_err());
     }

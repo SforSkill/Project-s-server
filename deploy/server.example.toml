@@ -36,3 +36,10 @@ motd = "Bienvenue sur Projet S (alpha)"
 # [core]
 # server_id = "00000000-0000-0000-0000-000000000000"
 # public_keys = { "site-2026-12" = "<clé publique Ed25519, 64 caractères hexadécimaux>" }
+#
+# Serveur officiel : lien avec le Core (heartbeat toutes les 5 s, match à
+# héberger, départs et retours des joueurs, résultat). En HTTP sur le réseau
+# privé seulement ; voir docs/core-link.md.
+# url = "http://10.8.0.1:8090"
+# secret_file = "/etc/ps-server/core.secret"   # 0600, donné par POST /v1/admin/servers
+# content_version = "v0.6.1"
