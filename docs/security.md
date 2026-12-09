@@ -10,7 +10,7 @@
 | Compensation de latence | client qui ment sur `view_time` pour tirer dans le passé | rembobinage borné à 200 ms, avec une tolérance de 50 ms autour de la valeur attendue (RTT + interp + tampon) ; au-delà, la valeur est ramenée dans la fenêtre |
 | Trafic de jeu | lecture, falsification, rejeu, usurpation de session | X25519 éphémère + HKDF-SHA256 + ChaCha20-Poly1305, séquences 64 bits et fenêtre anti-rejeu |
 | Serveur | amplification, épuisement mémoire par fausses connexions | poignée de main avec cookie sans état ; requêtes complétées à 512 octets, réponses plus petites ; nombre de clients borné (`max_clients`) ; paquets limités à 1200 octets |
-| API d'administration | prise de contrôle | écoute par défaut sur 127.0.0.1. `/status` et `/command` exigent `Authorization: Bearer` avec `PROJET_S_ADMIN_TOKEN` (16 caractères au minimum, comparaison en temps constant) et sont désactivés sans jeton. `/health` et `/metrics` ne révèlent rien de sensible |
+| API d'administration | prise de contrôle | écoute par défaut sur 127.0.0.1. `/status` et `/command` exigent `Authorization: Bearer` avec `PROJET_S_ADMIN_TOKEN` (16 caractères au minimum, comparaison en temps constant) et sont désactivés sans jeton. `/health`, `/heartbeat` et `/metrics` ne révèlent rien de sensible (`/heartbeat` : contrat `ServerHeartbeat`, nombre de joueurs humains et versions, sans noms ni état de partie ; lu par la page Statut du site) |
 | Secrets | fuite par le dépôt | aucun secret versionné. Jeton lu dans l'environnement (fichier `EnvironmentFile` en mode 0600 pour systemd, `.env` non versionné pour Docker, `Secret` Kubernetes). `.gitignore` exclut `.env`, `*.pem`, `*.key` |
 | Hôte | évasion du processus serveur | Docker : utilisateur non root, système de fichiers en lecture seule, `cap_drop: ALL`, `no-new-privileges`. systemd : `DynamicUser`, `ProtectSystem=strict`, `MemoryDenyWriteExecute`, familles d'adresses limitées à IPv4/IPv6. Kubernetes : `runAsNonRoot`, `readOnlyRootFilesystem`, seccomp `RuntimeDefault` |
 | Code | `unsafe` | `unsafe_code = "deny"` dans tout l'espace de travail |
@@ -29,9 +29,11 @@
 4. **L'API d'administration est en HTTP sans TLS.** Il faut la garder sur la
    boucle locale ou un réseau privé, ou la placer derrière un proxy TLS.
 5. **Les exécutables ne sont pas signés** (SmartScreen sous Windows).
-6. **Les replays ne sont pas signés** : un fichier modifié est rejoué tel quel.
-   Seule l'intégrité de chaque trame est vérifiée (FNV-1a, contre la corruption,
-   pas contre la falsification).
+6. **Signature des replays facultative** : avec `replay_signing_key`, le
+   serveur signe en Ed25519 le SHA-256 de chaque replay (trailer du conteneur
+   PSRP v2). Sans clé, un fichier modifié reste détecté par le SHA-256 du
+   trailer, mais il peut être réécrit en entier par un tiers. La vérification
+   côté ingestion (clé publique dans `official_servers`) reste à brancher.
 
 ## Signaler un problème
 

@@ -2,6 +2,19 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.4.0](https://github.com/SforSkill/Project-s-server/compare/v0.3.0...v0.4.0) (2026-12-09)
+
+
+### Features
+
+* **admin:** public /heartbeat with the protocol's ServerHeartbeat ([#20](https://github.com/SforSkill/Project-s-server/issues/20)) ([c1cd61f](https://github.com/SforSkill/Project-s-server/commit/c1cd61f64e912567067b0c71bb5ae0d78bc4422c))
+* **identity:** tickets du Core vérifiés et identités écrites à côté du replay ([#15](https://github.com/SforSkill/Project-s-server/issues/15)) ([da99491](https://github.com/SforSkill/Project-s-server/commit/da994916cb0bb4b9480efee26b7777a8ef27edbf))
+* **server:** exporte SessionLaunch (sessions lancées par le client) ([20a9334](https://github.com/SforSkill/Project-s-server/commit/20a9334281c8486df7a4068bc55e54e4fbcf4edf))
+* **server:** session de relecture (--playback), spectateurs ([fbf9fc0](https://github.com/SforSkill/Project-s-server/commit/fbf9fc08cc2bbfe359d11591a7e157aae04bd9ee))
+* **server:** sessions Replay & Retry et scénarios, hash d'état natif, replays signés ([8d64906](https://github.com/SforSkill/Project-s-server/commit/8d649061ae860f5687b1249d8c9f116ab8bbaf6d))
+* **server:** sessions Replay & Retry et scénarios, hash d'état natif, replays signés ([e0d2c45](https://github.com/SforSkill/Project-s-server/commit/e0d2c450914f64fa3bda65e699404bd5002b4040))
+* **training:** phase 4 console commands ([#19](https://github.com/SforSkill/Project-s-server/issues/19)) ([69686d9](https://github.com/SforSkill/Project-s-server/commit/69686d962f2febb7692674b65cb05dd884715448))
+
 ## [0.3.0](https://github.com/SforSkill/Project-s-server/compare/v0.2.1...v0.3.0) (2026-12-05)
 
 

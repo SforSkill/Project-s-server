@@ -86,6 +86,8 @@ TOKEN=$(sudo sed -n 's/^PROJET_S_ADMIN_TOKEN=//p' /etc/projet-s/admin.env)
 curl -s localhost:27016/health                     # 200 « ok »
 curl -s localhost:27016/metrics                    # format Prometheus/OpenMetrics
 curl -s -H "Authorization: Bearer $TOKEN" localhost:27016/status
+# Rapport public pour la page Statut du site (contrat ServerHeartbeat du protocole) :
+curl -s localhost:27016/heartbeat
 curl -s -H "Authorization: Bearer $TOKEN" -d "bots 4" localhost:27016/command
 ```
 

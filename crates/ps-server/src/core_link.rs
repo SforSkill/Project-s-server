@@ -206,6 +206,10 @@ mod tests {
             stats: Default::default(),
             core_match: None,
             core_started: false,
+            server_id: None,
+            max_players: 10,
+            game_protocol: 2,
+            data_fingerprint: "00ff".into(),
         };
         assert_eq!(heartbeat(&cfg, &s).state, ServerState::Ready);
         s.core_match = Some(ps_core_protocol::ids::MatchId::from_u128(9));

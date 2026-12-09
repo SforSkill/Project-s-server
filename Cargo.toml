@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ps-server", "crates/ps-visibility"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
@@ -16,17 +16,15 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 ps-visibility = { path = "crates/ps-visibility" }
 
 ps-transport = { git = "https://github.com/SforSkill/Project-s-netcode", tag = "v0.1.0" }
-# Commit of SforSkill/Project-s-protocol#5 (Allocation, HeartbeatReply,
-# PresenceReport): back to a tag once v0.2.0 is released.
-ps-core-protocol = { git = "https://github.com/SforSkill/Project-s-protocol", rev = "4d437cd" }
-ps-types = { git = "https://github.com/SforSkill/Project-s-protocol", rev = "4d437cd" }
-ps-sim-core = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-physics = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-hitreg = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-weapons = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-rules = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-sim = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
-ps-sim-net = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "5327d811eba28b583bd51721af7cf1f622f6b369" }
+ps-core-protocol = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.2.0" }
+ps-types = { git = "https://github.com/SforSkill/Project-s-protocol", tag = "v0.2.0" }
+ps-sim-core = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-physics = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-hitreg = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-weapons = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-rules = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-sim = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
+ps-sim-net = { git = "https://github.com/SforSkill/Project-s-simulation", rev = "6f672f143035015dd42489478da99fe86a49de2e" }
 
 glam = { version = "0.33", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

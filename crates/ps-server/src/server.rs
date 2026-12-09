@@ -1,7 +1,7 @@
 //! Sans-IO authoritative server: feed it datagrams and a clock, it returns
 //! datagrams. The socket loop lives in [`crate::run`]; tests drive it directly.
 
-use crate::config::ServerConfig;
+use crate::config::{ServerConfig, SessionLaunch};
 use crate::hosting::{AUTH_GRACE, CoreOut, Hosting};
 use crate::identity::{IDENTITY_FORMAT, IdentityDoc, IdentityEvent, IdentityLog, TicketVerifier};
 use crate::stats::ServerStats;
@@ -14,11 +14,16 @@ use ps_sim::bots::BotTuning;
 use ps_sim::{BombState, Controller, GameData, GameEvent, Level, ShotReport, Sim, SimConfig};
 use ps_sim_core::cmd::{Buttons, UserCmd};
 use ps_sim_core::{MAX_PLAYERS, PlayerId, Team};
+use ps_sim_net::branch::Timeline;
 use ps_sim_net::proto::{
     self, BombNet, ClientMsg, DropQ, EntityQ, GrenadeQ, PlayerInfo, SelfState, ServerMsg, ShotNet,
     SmokeNet, Snapshot, Welcome, eflags,
 };
-use ps_sim_net::record::{Recorder, ReplayHeader, SimInput, apply};
+use ps_sim_net::record::{
+    Origin, OriginKind, Recorder, ReplayFrame, ReplayHeader, SimInput, apply,
+};
+use ps_sim_net::retry::{Feed, Opponents, RetryPlan, prepare};
+use ps_sim_net::scenario::{Attempt, Driver, Scenario, Setup};
 use ps_transport::{Channel, MAX_MESSAGE, ServerEndpoint, ServerEvent};
 use ps_visibility::{Target, Viewer, potentially_visible};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -74,6 +79,9 @@ pub struct Server {
     pub sim: Sim,
     endpoint: ServerEndpoint,
     clients: HashMap<u32, Client>,
+    /// Last placement each player asked for (`reset_position`), by slot;
+    /// forgotten when the slot is freed.
+    training_homes: HashMap<u8, ps_sim::training::Teleport>,
     reserved: Vec<Reserved>,
     recorder: Option<Recorder<BufWriter<File>>>,
     /// Verified identities of the current replay (`<replay>.identity.json`).
@@ -95,6 +103,41 @@ pub struct Server {
     pending: Datagrams,
     /// Weapon inspection (cosmetic): end tick and weapon, per player slot.
     inspect: Vec<Option<(u32, u8)>>,
+    /// Practice session (Replay & Retry, scenario) instead of a match.
+    session: Option<Session>,
+    /// Signs the SHA-256 of every replay (`replay_signing_key`).
+    signer: Option<ed25519_dalek::SigningKey>,
+    replay_path: Option<std::path::PathBuf>,
+}
+
+/// A practice session: never a match, never in the official pool (its
+/// replays carry an origin and no identity document).
+enum Session {
+    /// The first client takes `slot`; `feed` plays what the recording still
+    /// dictates (ghosts).
+    Retry {
+        feed: Feed,
+        slot: u8,
+        claimed: bool,
+    },
+    Scenario {
+        driver: Box<Driver>,
+        claimed: bool,
+    },
+    /// Every recorded player plays back; clients watch as spectators.
+    Playback {
+        feed: Feed,
+    },
+}
+
+fn load_signer(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = hex::decode(text.trim())
+        .map_err(|_| "clé de signature : hexadécimal attendu".to_string())?;
+    let seed: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| "clé de signature : 32 octets attendus".to_string())?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
 /// Length of a weapon inspection (matches the client animation).
@@ -151,6 +194,7 @@ impl Server {
             sim,
             endpoint,
             clients: HashMap::new(),
+            training_homes: HashMap::new(),
             reserved: Vec::new(),
             recorder: None,
             identity: None,
@@ -164,13 +208,178 @@ impl Server {
             log: Vec::new(),
             pending: Vec::new(),
             inspect: vec![None; MAX_PLAYERS],
+            session: None,
+            signer: None,
+            replay_path: None,
         };
+        if let Some(k) = s.cfg.replay_signing_key.clone() {
+            s.signer = Some(load_signer(&k)?);
+        }
+        if let Some(launch) = s.cfg.session.clone() {
+            s.begin_session(&launch)?;
+            return Ok(s);
+        }
         s.start_recording();
         for _ in 0..s.cfg.bots {
             s.add_bot(None);
         }
         s.fill_bots();
         Ok(s)
+    }
+
+    /// Sets up a practice session: the recorded match at the retry tick with
+    /// the hand-over applied, or a scenario placed and equipped.
+    fn begin_session(&mut self, launch: &SessionLaunch) -> Result<(), String> {
+        if self.cfg.core.enabled() {
+            return Err(
+                "une session d'entraînement ne tourne pas sur un serveur à tickets du Core".into(),
+            );
+        }
+        match launch {
+            SessionLaunch::Retry {
+                replay,
+                tick,
+                slot,
+                opponents,
+            } => {
+                let bytes =
+                    std::fs::read(replay).map_err(|e| format!("{}: {e}", replay.display()))?;
+                let tl = Timeline::load(self.data.clone(), &bytes, 1280)?;
+                let plan = RetryPlan {
+                    tick: *tick,
+                    slot: *slot,
+                    opponents: if opponents == "reactive" {
+                        Opponents::Reactive
+                    } else {
+                        Opponents::Recorded
+                    },
+                };
+                let (cursor, handover, feed) = prepare(&tl, &plan)?;
+                self.cfg.map = tl.header.map.clone();
+                self.cfg.profile = tl.header.profile.clone();
+                self.sim = cursor.sim;
+                let origin = Origin {
+                    kind: OriginKind::Retry,
+                    parent_digest: tl.digest,
+                    parent_tick: *tick,
+                    slot: Some(*slot),
+                    note: plan.opponents.label().into(),
+                };
+                let n = tl.frames().iter().take_while(|f| f.tick < *tick).count();
+                self.start_recording_with(
+                    tl.header.clone(),
+                    Some(origin),
+                    &tl.frames()[..n],
+                    &tl.states()[..n],
+                );
+                for i in handover {
+                    self.input(i)?;
+                }
+                self.note(format!(
+                    "reprise : tick {tick}, emplacement {slot}, adversaires {}",
+                    plan.opponents.label()
+                ));
+                self.session = Some(Session::Retry {
+                    feed,
+                    slot: *slot,
+                    claimed: false,
+                });
+            }
+            SessionLaunch::Playback { replay, tick } => {
+                let bytes =
+                    std::fs::read(replay).map_err(|e| format!("{}: {e}", replay.display()))?;
+                let tl = Timeline::load(self.data.clone(), &bytes, 1280)?;
+                let cursor = tl.at((*tick).min(tl.end()))?;
+                self.cfg.map = tl.header.map.clone();
+                self.cfg.profile = tl.header.profile.clone();
+                self.sim = cursor.sim;
+                let feed = Feed::playback(&tl, *tick);
+                self.note(format!(
+                    "relecture de {} à partir du tick {tick}",
+                    replay.display()
+                ));
+                self.session = Some(Session::Playback { feed });
+            }
+            SessionLaunch::Scenario { file } => {
+                let text = std::fs::read_to_string(file)
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                let sc: Scenario =
+                    serde_json::from_str(&text).map_err(|e| format!("scénario : {e}"))?;
+                let Setup {
+                    sim,
+                    header,
+                    origin,
+                    joins,
+                    placement,
+                } = Driver::setup(self.data.clone(), &sc, env!("CARGO_PKG_VERSION"))?;
+                self.cfg.map = sc.map.clone();
+                self.cfg.profile = "training".into();
+                self.sim = sim;
+                self.start_recording_with(header, Some(origin), &[], &[]);
+                for i in joins {
+                    self.input(i)?;
+                }
+                // Players spawn on the first step; place them right after it.
+                let mut cmds: Vec<Option<UserCmd>> = (0..MAX_PLAYERS).map(|_| None).collect();
+                if let Some(r) = &mut self.recorder {
+                    let _ = r.step_sim(&self.sim, &cmds);
+                }
+                self.sim.step(&mut cmds);
+                self.sim.drain();
+                for i in placement {
+                    self.input(i)?;
+                }
+                self.note(format!("scénario « {} » ({})", sc.title, sc.id));
+                self.session = Some(Session::Scenario {
+                    driver: Box::new(Driver::new(sc, self.sim.tick)),
+                    claimed: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The slot a joining client takes in a session (the retried player, or
+    /// the scenario's player), once.
+    fn session_claim(&mut self) -> Option<PlayerId> {
+        let slot = match &mut self.session {
+            Some(Session::Retry { slot, claimed, .. }) if !*claimed => {
+                *claimed = true;
+                *slot
+            }
+            Some(Session::Scenario { claimed, .. }) if !*claimed => {
+                *claimed = true;
+                ps_sim_net::scenario::PLAYER_SLOT
+            }
+            _ => return None,
+        };
+        let p = self.sim.player_mut(PlayerId(slot))?;
+        p.connected = true;
+        p.disconnected_at = None;
+        Some(PlayerId(slot))
+    }
+
+    /// End of a scenario attempt: tells the players, writes the result next
+    /// to the replay, closes the replay.
+    fn end_attempt(&mut self, a: Attempt) {
+        let text = format!(
+            "{} : {} — {:.1} s, {} élimination(s), {} dégâts subis, {}/{} touches",
+            if a.success { "Réussi" } else { "Échoué" },
+            a.reason,
+            a.ticks as f32 / self.sim.rate.hz() as f32,
+            a.kills,
+            a.damage_taken,
+            a.hits,
+            a.shots
+        );
+        self.note(text.clone());
+        self.broadcast(Channel::Reliable, &ServerMsg::Notice(text));
+        if let Some(p) = &self.replay_path
+            && let Ok(json) = serde_json::to_string_pretty(&a)
+        {
+            let _ = std::fs::write(p.with_extension("attempt.json"), json);
+        }
+        self.finish_recording();
     }
 
     fn note(&mut self, msg: String) {
@@ -182,13 +391,6 @@ impl Server {
     }
 
     fn start_recording(&mut self) {
-        let Some(dir) = self.cfg.replay_dir.clone() else {
-            return;
-        };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            tracing::warn!("replays désactivés : {e}");
-            return;
-        }
         let unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -203,26 +405,60 @@ impl Server {
             data_fingerprint: self.data.fingerprint(),
             started_unix: unix,
         };
+        self.start_recording_with(header, None, &[], &[]);
+    }
+
+    /// Starts a replay. A practice replay (`origin`) begins with the frames
+    /// of its parent (`prefix`) and has no identity document: it never enters
+    /// the official pool.
+    fn start_recording_with(
+        &mut self,
+        header: ReplayHeader,
+        origin: Option<Origin>,
+        prefix: &[ReplayFrame],
+        prefix_states: &[Option<u64>],
+    ) {
+        let Some(dir) = self.cfg.replay_dir.clone() else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("replays désactivés : {e}");
+            return;
+        }
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let kind = match origin.as_ref().map(|o| o.kind) {
+            Some(OriginKind::Retry) => "retry".to_string(),
+            Some(OriginKind::Scenario) => "scenario".to_string(),
+            Some(_) => "branch".to_string(),
+            None => self.cfg.profile.clone(),
+        };
         // Two matches can start in the same second (map change right after
         // a start): never overwrite a replay.
-        let mut path = dir.join(format!(
-            "{}_{}_{}.psrp",
-            unix, self.cfg.map, self.cfg.profile
-        ));
+        let mut path = dir.join(format!("{}_{}_{}.psrp", unix, self.cfg.map, kind));
         let mut n = 1;
         while path.exists() {
-            path = dir.join(format!(
-                "{}_{}_{}-{n}.psrp",
-                unix, self.cfg.map, self.cfg.profile
-            ));
+            path = dir.join(format!("{}_{}_{}-{n}.psrp", unix, self.cfg.map, kind));
             n += 1;
         }
+        let practice = origin.is_some();
         match File::create(&path)
             .map_err(|e| e.to_string())
-            .and_then(|f| Recorder::new(BufWriter::new(f), &header).map_err(|e| e.to_string()))
-        {
+            .and_then(|f| {
+                let mut r = Recorder::with_origin(BufWriter::new(f), &header, origin.as_ref())
+                    .map_err(|e| e.to_string())?;
+                r.prefix(prefix, prefix_states).map_err(|e| e.to_string())?;
+                Ok(r)
+            }) {
             Ok(r) => {
                 self.recorder = Some(r);
+                self.replay_path = Some(path.clone());
+                if practice {
+                    self.note(format!("enregistrement de la session : {}", path.display()));
+                    return;
+                }
                 self.identity = Some(IdentityLog::new(
                     &path,
                     IdentityDoc {
@@ -250,6 +486,9 @@ impl Server {
     /// Applies an input to the sim and records it.
     fn input(&mut self, i: SimInput) -> Result<Option<PlayerId>, String> {
         let r = apply(&mut self.sim, &i);
+        if let (SimInput::Leave { slot }, Ok(_)) = (&i, &r) {
+            self.training_homes.remove(slot);
+        }
         if r.is_ok()
             && let Some(rec) = &mut self.recorder
         {
@@ -296,7 +535,11 @@ impl Server {
     /// write error, shutdown).
     fn finish_recording(&mut self) {
         if let Some(r) = &mut self.recorder {
-            let _ = r.finish(self.sim.tick);
+            let signer = self.signer.clone();
+            let _ = r.finish_signed(self.sim.tick, |digest| {
+                use ed25519_dalek::Signer;
+                signer.map(|k| k.sign(digest).to_bytes().to_vec())
+            });
         }
         self.recorder = None;
         if let Some(mut log) = self.identity.take() {
@@ -639,6 +882,20 @@ impl Server {
                 }
                 let token = random_u64();
                 if player.is_none() {
+                    player = self.session_claim();
+                }
+                if player.is_none() && matches!(self.session, Some(Session::Playback { .. })) {
+                    player = self
+                        .input(SimInput::Join {
+                            slot: u8::MAX,
+                            name: name.clone(),
+                            bot: false,
+                            team: Some(Team::Spectator),
+                        })
+                        .ok()
+                        .flatten();
+                }
+                if player.is_none() {
                     // Make room by removing a bot when teams are full.
                     let auto = self.sim.auto_team();
                     let bot = self
@@ -850,6 +1107,8 @@ impl Server {
     /// recorded (only then: a refused input must never reach the replay);
     /// the answer is the placement as the simulation normalized it.
     pub fn training_line(&mut self, id: PlayerId, line: &str) -> Result<ServerMsg, String> {
+        // Never in a competitive match: the simulation refuses too, this is
+        // the first gate.
         if self.sim.mode() != Mode::Training {
             return Err("commande réservée aux sessions d'entraînement".into());
         }
@@ -857,18 +1116,39 @@ impl Server {
             .sim
             .training_placement(id)
             .ok_or("commande impossible : joueur mort")?;
-        match training::plan(line, current)? {
-            Action::Report(block) => Ok(ServerMsg::Notice(block)),
-            Action::Place(to) => {
-                self.input(SimInput::Teleport { slot: id.0, to })?;
+        let to = match training::plan(line, current)? {
+            Action::Report(block) => return Ok(ServerMsg::Notice(block)),
+            Action::Query(cmd) => {
+                return self
+                    .sim
+                    .training_report(id, &cmd)
+                    .map(ServerMsg::Notice)
+                    .ok_or_else(|| "commande impossible : joueur mort".into());
+            }
+            Action::Op(op) => {
+                self.input(SimInput::Training { slot: id.0, op })?;
                 tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
                 let placed = self
                     .sim
                     .training_placement(id)
                     .ok_or("commande impossible : joueur mort")?;
-                Ok(ServerMsg::Placement(placed))
+                return Ok(ServerMsg::Placement(placed));
             }
-        }
+            Action::LookAt(p) => current.look_at(p, &self.data.movement)?,
+            Action::ResetPosition => *self
+                .training_homes
+                .get(&id.0)
+                .ok_or("aucune position enregistrée (setpos ou lineup_load d'abord)")?,
+            Action::Place(to) => to,
+        };
+        self.input(SimInput::Teleport { slot: id.0, to })?;
+        tracing::debug!(slot = id.0, tick = self.sim.tick, "commande d'entraînement");
+        let placed = self
+            .sim
+            .training_placement(id)
+            .ok_or("commande impossible : joueur mort")?;
+        self.training_homes.insert(id.0, placed);
+        Ok(ServerMsg::Placement(placed))
     }
 
     /// Host / admin commands. Returns a human-readable result.
@@ -1186,8 +1466,48 @@ impl Server {
                 p.expected_view_lag = rtt * rate + c.interp_ticks as f64 + buffer;
             }
         }
+        // Practice session: what the recording still dictates (retry), the
+        // opponents' delays and scripts (scenario).
+        match self.session.take() {
+            Some(Session::Retry {
+                mut feed,
+                slot,
+                claimed,
+            }) => {
+                let live = cmds[slot as usize].take();
+                for i in feed.before_step(&mut self.sim, &mut cmds) {
+                    if let Some(r) = &mut self.recorder {
+                        r.input(tick, i);
+                    }
+                }
+                if live.is_some() {
+                    cmds[slot as usize] = live;
+                }
+                self.session = Some(Session::Retry {
+                    feed,
+                    slot,
+                    claimed,
+                });
+            }
+            Some(Session::Scenario {
+                mut driver,
+                claimed,
+            }) => {
+                for i in driver.before_step(&self.sim, &mut cmds) {
+                    let _ = self.input(i);
+                }
+                self.session = Some(Session::Scenario { driver, claimed });
+            }
+            Some(Session::Playback { mut feed }) => {
+                // Spectators' commands are kept (free camera); the recording
+                // drives everyone else.
+                feed.before_step(&mut self.sim, &mut cmds);
+                self.session = Some(Session::Playback { feed });
+            }
+            None => {}
+        }
         if let Some(r) = &mut self.recorder
-            && r.step(tick, &cmds).is_err()
+            && r.step_sim(&self.sim, &cmds).is_err()
         {
             tracing::warn!("écriture du replay impossible, enregistrement arrêté");
             self.recorder = None;
@@ -1200,6 +1520,12 @@ impl Server {
         self.update_inspect(tick, &cmds);
         let (events, shots) = self.sim.drain();
         self.stats.record_tick(t0.elapsed().as_secs_f64());
+        if let Some(Session::Scenario { driver, .. }) = &mut self.session
+            && driver.result().is_none()
+            && let Some(a) = driver.after_step(&self.sim, &events).cloned()
+        {
+            self.end_attempt(a);
+        }
 
         // Grace period for disconnected players.
         let expired: Vec<u8> = self
@@ -2016,6 +2342,10 @@ impl Server {
                 .hosting
                 .as_ref()
                 .is_some_and(|h| h.started_at.is_some()),
+            server_id: self.cfg.core.server_id,
+            max_players: self.cfg.max_clients as u32,
+            game_protocol: proto::GAME_PROTOCOL,
+            data_fingerprint: format!("{:016x}", self.data.fingerprint()),
         }
     }
 }
@@ -2161,6 +2491,261 @@ mod tests {
         );
     }
 
+    fn psrp_files(dir: &std::path::Path, kind: &str) -> Vec<std::path::PathBuf> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == "psrp")
+                    && p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().contains(kind))
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ps-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A competitive match recorded with a human in slot 0 and bots.
+    fn recorded_match(dir: &std::path::Path, ticks: u32) -> std::path::PathBuf {
+        let mut s = server("competitive", Some(dir.to_path_buf()));
+        s.input(SimInput::Join {
+            slot: 0,
+            name: "Joueur".into(),
+            bot: false,
+            team: Some(Team::Attack),
+        })
+        .unwrap();
+        for _ in 0..3 {
+            s.add_bot(None);
+        }
+        run(&mut s, ticks);
+        let mut out = Vec::new();
+        s.shutdown(0.0, &mut out);
+        psrp_files(dir, "competitive").pop().expect("replay")
+    }
+
+    #[test]
+    fn match_replays_hash_the_native_state_and_are_signed() {
+        use ed25519_dalek::{Signature, SigningKey, Verifier};
+        let dir = tmp("signed");
+        let key = SigningKey::from_bytes(&[3u8; 32]);
+        let key_file = dir.join("replay.key");
+        std::fs::write(&key_file, hex::encode(key.to_bytes())).unwrap();
+        let mut cfg = ServerConfig::from_toml(
+            "map = \"ps_citadel\"\nprofile = \"competitive\"\nbots = 4\nseed = 3\n",
+        )
+        .unwrap();
+        cfg.replay_dir = Some(dir.join("r"));
+        cfg.replay_signing_key = Some(key_file);
+        let mut s = Server::new(cfg, data()).unwrap();
+        run(&mut s, 900);
+        let mut out = Vec::new();
+        s.shutdown(0.0, &mut out);
+        let path = psrp_files(&dir.join("r"), "competitive").pop().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let rd = ps_sim_net::record::read_replay(&bytes).unwrap();
+        assert_eq!(format!("{:?}", rd.status), "Complete");
+        let sig = Signature::from_slice(rd.signature.as_ref().unwrap()).unwrap();
+        key.verifying_key()
+            .verify(&rd.digest.unwrap(), &sig)
+            .unwrap();
+        let summary = play(data(), &bytes[..], |_| {}).unwrap();
+        assert!(summary.state_checks >= 7, "{}", summary.state_checks);
+        assert_eq!(summary.first_state_mismatch, None);
+    }
+
+    #[test]
+    fn retry_session_gives_the_recorded_slot_to_the_joining_client() {
+        let dir = tmp("retry");
+        let parent = recorded_match(&dir, 2400);
+        let parent_bytes = std::fs::read(&parent).unwrap();
+        let mut cfg = ServerConfig::from_toml("listen_host = true\n").unwrap();
+        cfg.replay_dir = Some(dir.join("practice"));
+        cfg.session = Some(SessionLaunch::Retry {
+            replay: parent.clone(),
+            tick: 2000,
+            slot: 0,
+            opponents: "reactive".into(),
+        });
+        let mut s = Server::new(cfg, data()).unwrap();
+        assert_eq!(s.sim.tick, 2000);
+        assert_eq!(s.cfg.map, "ps_citadel");
+        assert_eq!(s.cfg.profile, "competitive");
+        let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let mut out = Vec::new();
+        s.handle_events(
+            vec![
+                ServerEvent::Connected { addr, conn_id: 9 },
+                join_msg(&s, 9, proto::GAME_PROTOCOL),
+            ],
+            0.0,
+            &mut out,
+        );
+        assert_eq!(s.clients[&9].player, Some(PlayerId(0)));
+        assert_eq!(
+            s.sim.player(PlayerId(0)).unwrap().controller,
+            Controller::Human
+        );
+        run(&mut s, 384);
+        s.shutdown(0.0, &mut out);
+        let path = psrp_files(&dir.join("practice"), "retry")
+            .pop()
+            .expect("retry replay");
+        let bytes = std::fs::read(&path).unwrap();
+        let rd = ps_sim_net::record::read_replay(&bytes).unwrap();
+        let o = rd.origin.clone().unwrap();
+        assert_eq!(
+            (o.kind, o.parent_tick, o.slot),
+            (OriginKind::Retry, 2000, Some(0))
+        );
+        let parent_rd = ps_sim_net::record::read_replay(&parent_bytes).unwrap();
+        assert_eq!(o.parent_digest, parent_rd.digest);
+        // The practice replay plays back on its own, the native states of the
+        // parent's part included; no identity document.
+        let summary = play(data(), &bytes[..], |_| {}).unwrap();
+        assert_eq!(summary.ticks, 2384);
+        assert!(summary.state_checks > 15);
+        assert_eq!(summary.first_state_mismatch, None);
+        assert!(!crate::identity::sidecar_path(&path).exists());
+    }
+
+    #[test]
+    fn playback_session_replays_the_match_to_spectators() {
+        let dir = tmp("playback");
+        let parent = recorded_match(&dir, 1800);
+        let t = Timeline::load(data(), &std::fs::read(&parent).unwrap(), 512).unwrap();
+        let mut cfg = ServerConfig::from_toml("listen_host = true\n").unwrap();
+        cfg.session = Some(SessionLaunch::Playback {
+            replay: parent,
+            tick: 1000,
+        });
+        let mut s = Server::new(cfg, data()).unwrap();
+        let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let mut out = Vec::new();
+        s.handle_events(
+            vec![
+                ServerEvent::Connected { addr, conn_id: 9 },
+                join_msg(&s, 9, proto::GAME_PROTOCOL),
+            ],
+            0.0,
+            &mut out,
+        );
+        let me = s.clients[&9].player.unwrap();
+        assert_eq!(s.sim.player(me).unwrap().team, Team::Spectator);
+        run(&mut s, 300);
+        // The recorded players are where they were in the match.
+        let rec = t.at(1300).unwrap();
+        for p in rec.sim.iter_players() {
+            assert_eq!(
+                s.sim.player(p.id).unwrap().mv.origin,
+                p.mv.origin,
+                "slot {}",
+                p.id.0
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_session_ends_with_an_attempt() {
+        use ps_sim::training::Loadout;
+        use ps_sim_net::scenario::{Actor, Control, Opponent, Success, VERSION};
+        let dir = tmp("scenario");
+        let d = data();
+        let level = Level::build(d.maps["ps_citadel"].clone(), &d.materials, &d.movement).unwrap();
+        let (mins, maxs) = ps_movement_hull(&d);
+        let free: Vec<Vec3> = level
+            .nav
+            .nodes
+            .iter()
+            .map(|n| *n + Vec3::Y * 2.0)
+            .filter(|p| !level.world.box_in_solid(*p, mins, maxs))
+            .take(2)
+            .collect();
+        let loadout = Loadout {
+            health: 100,
+            armor: 0,
+            helmet: false,
+            weapons: vec![],
+        };
+        let sc = Scenario {
+            version: VERSION,
+            id: "server.test".into(),
+            title: "Test".into(),
+            map: "ps_citadel".into(),
+            source: None,
+            player: Actor {
+                feet: free[0].to_array(),
+                view: [0.0, 0.0],
+                crouched: false,
+                loadout: loadout.clone(),
+            },
+            opponents: vec![Opponent {
+                actor: Actor {
+                    feet: free[1].to_array(),
+                    view: [0.0, 0.0],
+                    crouched: false,
+                    loadout,
+                },
+                control: Control::Still,
+                delay_s: 0.0,
+            }],
+            time_limit_s: 1.0,
+            success: Success {
+                kill_all: false,
+                survive: true,
+                max_damage_taken: None,
+                min_hits: None,
+            },
+            metrics: vec![],
+            difficulty: 0.5,
+        };
+        let file = dir.join("s.json");
+        std::fs::write(&file, serde_json::to_string(&sc).unwrap()).unwrap();
+        let mut cfg = ServerConfig::from_toml("listen_host = true\n").unwrap();
+        cfg.replay_dir = Some(dir.join("practice"));
+        cfg.session = Some(SessionLaunch::Scenario { file });
+        let mut s = Server::new(cfg, data()).unwrap();
+        let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let mut out = Vec::new();
+        s.handle_events(
+            vec![
+                ServerEvent::Connected { addr, conn_id: 9 },
+                join_msg(&s, 9, proto::GAME_PROTOCOL),
+            ],
+            0.0,
+            &mut out,
+        );
+        assert_eq!(s.clients[&9].player, Some(PlayerId(0)));
+        run(&mut s, 200);
+        let path = psrp_files(&dir.join("practice"), "scenario").pop().unwrap();
+        let attempt: Attempt = serde_json::from_str(
+            &std::fs::read_to_string(path.with_extension("attempt.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (attempt.success, attempt.reason.as_str()),
+            (true, "time_up")
+        );
+        let summary = play(data(), &std::fs::read(&path).unwrap()[..], |_| {}).unwrap();
+        assert_eq!(summary.first_state_mismatch, None);
+    }
+
+    fn ps_movement_hull(d: &GameData) -> (Vec3, Vec3) {
+        let h = d.movement.hull_half_width;
+        (
+            Vec3::new(-h, 0.0, -h),
+            Vec3::new(h, d.movement.hull_height, h),
+        )
+    }
+
     #[test]
     fn training_commands_are_refused_outside_training() {
         let mut s = server("competitive", None);
@@ -2168,6 +2753,16 @@ mod tests {
         let e = s.training_line(id, "setpos 0 0 0").unwrap_err();
         assert!(e.contains("entraînement"), "{e}");
         assert!(s.training_line(id, "getpos").is_err());
+        // Privileged commands are blocked by the server in a match.
+        for line in [
+            "give smoke",
+            "setvelocity 0 300 0",
+            "reset_round",
+            "lookat 0 0 0",
+            "getpos_exact",
+        ] {
+            assert!(s.training_line(id, line).is_err(), "{line}");
+        }
     }
 
     #[test]
@@ -2200,6 +2795,47 @@ mod tests {
             panic!("setang")
         };
         assert_eq!(p.view, ViewAngles::new(10.0, 400.0).normalized());
+        run(&mut s, 4);
+
+        // Phase 4 commands. Queries answer without changing anything.
+        let Ok(ServerMsg::Notice(exact)) = s.training_line(id, "getpos_exact") else {
+            panic!("getpos_exact")
+        };
+        assert!(exact.contains("caméra"), "{exact}");
+        for q in ["getang", "getlookat", "getstate"] {
+            assert!(
+                matches!(s.training_line(id, q), Ok(ServerMsg::Notice(_))),
+                "{q}"
+            );
+        }
+        // lookat: the view points from the engine's eye to the point.
+        let eye = s.sim.training_placement(id).unwrap().eye(&s.data.movement);
+        let aim = eye + Vec3::new(100.0, 0.0, 0.0);
+        let Ok(ServerMsg::Placement(l)) =
+            s.training_line(id, &format!("lookat {} {} {}", aim.x, aim.y, aim.z))
+        else {
+            panic!("lookat")
+        };
+        assert!(l.view.pitch.abs() < 1e-3, "{:?}", l.view);
+        // reset_position: back to the last placement asked for (lookat's).
+        assert!(matches!(
+            s.training_line(id, "give smoke"),
+            Ok(ServerMsg::Placement(_))
+        ));
+        assert!(s.training_line(id, "give rcon").is_err());
+        assert!(matches!(
+            s.training_line(id, "setvelocity 0 200 0"),
+            Ok(ServerMsg::Placement(_))
+        ));
+        run(&mut s, 32);
+        let Ok(ServerMsg::Placement(back)) = s.training_line(id, "reset_position") else {
+            panic!("reset_position")
+        };
+        assert_eq!(back, l);
+        assert!(matches!(
+            s.training_line(id, "reset_round"),
+            Ok(ServerMsg::Placement(_))
+        ));
         run(&mut s, 4);
 
         // Refused: nothing changes, nothing is recorded.
