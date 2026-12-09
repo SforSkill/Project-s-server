@@ -2,6 +2,13 @@
 
 Toutes les versions de `Project-s-server`. Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [SemVer](https://semver.org/lang/fr/).
 
+## [0.5.0](https://github.com/SforSkill/Project-s-server/compare/v0.4.0...v0.5.0) (2026-12-09)
+
+
+### Features
+
+* serveur officiel piloté par le Core (tickets, allocation, présence, résultat) ([#17](https://github.com/SforSkill/Project-s-server/issues/17)) ([96bf8c0](https://github.com/SforSkill/Project-s-server/commit/96bf8c097dd687860cd67a7e7f064febd51fba7a))
+
 ## [0.4.0](https://github.com/SforSkill/Project-s-server/compare/v0.3.0...v0.4.0) (2026-12-09)
 
 
