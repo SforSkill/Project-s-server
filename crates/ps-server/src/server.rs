@@ -2061,6 +2061,10 @@ impl Server {
                 })
                 .collect(),
             stats: self.stats.clone(),
+            server_id: self.cfg.core.server_id,
+            max_players: self.cfg.max_clients as u32,
+            game_protocol: proto::GAME_PROTOCOL,
+            data_fingerprint: format!("{:016x}", self.data.fingerprint()),
         }
     }
 }

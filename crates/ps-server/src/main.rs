@@ -214,6 +214,28 @@ async fn health(State(st): State<AdminState>) -> impl IntoResponse {
     }
 }
 
+/// Public health report for the website's status page: the protocol's
+/// `ServerHeartbeat` (counts and versions, nothing tactical). No token: it is
+/// meant to be read by the site, like `/health`.
+async fn heartbeat(State(st): State<AdminState>) -> impl IntoResponse {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    match snapshot(&st) {
+        Some(s) if st.server.is_running() => (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&s.heartbeat(now)).unwrap_or_default(),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            "{\"error\":\"stopped\"}".to_string(),
+        ),
+    }
+}
+
 async fn status(State(st): State<AdminState>, headers: HeaderMap) -> impl IntoResponse {
     if !authorized(&st, &headers) {
         return (StatusCode::UNAUTHORIZED, "unauthorized".to_string());
@@ -389,12 +411,13 @@ fn admin(bind: String, token: Option<String>, server: Arc<ServerHandle>) {
             .route("/health", get(health))
             .route("/metrics", get(metrics))
             .route("/status", get(status))
+            .route("/heartbeat", get(heartbeat))
             .route("/command", post(command))
             .with_state(st);
         match tokio::net::TcpListener::bind(&bind).await {
             Ok(l) => {
                 tracing::info!(
-                    "API admin sur http://{bind} (/health, /metrics, /status, /command)"
+                    "API admin sur http://{bind} (/health, /heartbeat, /metrics, /status, /command)"
                 );
                 if let Err(e) = axum::serve(l, app).await {
                     tracing::error!("API admin : {e}");

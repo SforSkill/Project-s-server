@@ -76,4 +76,85 @@ pub struct Status {
     /// (name, team, kills, deaths, bot)
     pub players: Vec<(String, String, u32, u32, bool)>,
     pub stats: ServerStats,
+    /// Identity of the server for the Core (`[core] server_id`), if configured.
+    pub server_id: Option<uuid::Uuid>,
+    pub max_players: u32,
+    pub game_protocol: u32,
+    /// Fingerprint of the game data the server runs (hex).
+    pub data_fingerprint: String,
+}
+
+impl Status {
+    /// The public health report (`ps_core_protocol::heartbeat`): counts and
+    /// versions only, no player names, scores or tactical state.
+    pub fn heartbeat(&self, sent_at: i64) -> ps_core_protocol::heartbeat::ServerHeartbeat {
+        use ps_core_protocol::heartbeat::{ServerHeartbeat, ServerState};
+        let humans = self.players.iter().filter(|p| !p.4).count() as u32;
+        ServerHeartbeat {
+            server_id: ps_core_protocol::ids::ServerId(self.server_id.unwrap_or_default()),
+            match_id: None,
+            state: if humans > 0 {
+                ServerState::InMatch
+            } else {
+                ServerState::Ready
+            },
+            build: self.version.clone(),
+            game_protocol: ps_types::ProtocolVersion {
+                major: self.game_protocol as _,
+                minor: 0,
+            },
+            content_version: format!("data:{}", self.data_fingerprint),
+            tick_rate: self.tick_rate,
+            players: humans,
+            max_players: self.max_players,
+            tick_p99_us: (self.stats.tick_p99 * 1e6) as u32,
+            sent_at,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heartbeat_counts_humans_and_carries_no_names() {
+        let st = Status {
+            name: "Duel EU".into(),
+            version: "0.6.0".into(),
+            map: "aim_redline_ps".into(),
+            profile: "duel".into(),
+            tick_rate: 128,
+            tick: 10,
+            phase: "Live".into(),
+            round: 3,
+            scores: [2, 1],
+            players: vec![
+                ("Alice".into(), "Attack".into(), 3, 1, false),
+                ("Bot 1".into(), "Defense".into(), 1, 3, true),
+            ],
+            stats: ServerStats {
+                tick_p99: 0.0012,
+                ..Default::default()
+            },
+            server_id: None,
+            max_players: 10,
+            game_protocol: 2,
+            data_fingerprint: "00ff".into(),
+        };
+        let hb = st.heartbeat(42);
+        assert_eq!(hb.players, 1);
+        assert_eq!(hb.max_players, 10);
+        assert_eq!(hb.tick_p99_us, 1200);
+        assert_eq!(hb.game_protocol.major, 2);
+        let json = serde_json::to_string(&hb).unwrap();
+        assert!(
+            !json.contains("Alice") && !json.contains("aim_redline_ps"),
+            "{json}"
+        );
+        // The protocol's own decoder reads it back.
+        let back: ps_core_protocol::heartbeat::ServerHeartbeat =
+            serde_json::from_str(&json).unwrap();
+        assert_eq!(back, hb);
+    }
 }
